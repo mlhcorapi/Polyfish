@@ -61,14 +61,18 @@ fn undoing_the_only_temple_still_clears_the_record() {
     let before = serde_json::to_value(&state).unwrap();
 
     let only = create_structure(&mut state, a, StructureType::Temple, 1);
-    assert!(state.tribes[&1]
-        .built_unique_improvements
-        .contains(&StructureType::Temple));
+    assert!(
+        state.tribes[&1]
+            .built_unique_improvements
+            .contains(&StructureType::Temple)
+    );
     only(&mut state);
 
-    assert!(!state.tribes[&1]
-        .built_unique_improvements
-        .contains(&StructureType::Temple));
+    assert!(
+        !state.tribes[&1]
+            .built_unique_improvements
+            .contains(&StructureType::Temple)
+    );
     assert_eq!(serde_json::to_value(&state).unwrap(), before);
 }
 
