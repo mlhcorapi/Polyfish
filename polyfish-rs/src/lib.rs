@@ -1,3 +1,4 @@
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-16: `op_counters` module behind the `op-counters` feature.
 //! Polyfish - Polytopia game simulator in Rust
 //!
 //! This library provides a complete simulation of the Polytopia game engine,
@@ -14,6 +15,9 @@ pub mod hash;
 pub mod mapgen;
 pub mod memory;
 pub mod moves;
+// Added in the mlhcorapi/Polyfish fork, 2026-12-16: operation counters (feature `op-counters`).
+#[cfg(feature = "op-counters")]
+pub mod op_counters;
 pub mod prediction;
 pub mod recorder;
 pub mod replay;

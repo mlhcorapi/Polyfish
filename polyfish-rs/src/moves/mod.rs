@@ -1,3 +1,4 @@
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-16: generate_legal_moves bumps a counter under the `op-counters` feature.
 //! Move generation and move types
 //!
 //! This module contains the Move trait and all move type implementations.
@@ -218,6 +219,8 @@ impl Move for ResignMove {
 
 /// Generate all legal moves for the current player
 pub fn generate_legal_moves(state: &GameState) -> Vec<Box<dyn Move>> {
+    #[cfg(feature = "op-counters")]
+    crate::op_counters::count_legal_generation();
     let mut moves: Vec<Box<dyn Move>> = Vec::new();
     if state.settings.might_winner.is_some() {
         return moves;
