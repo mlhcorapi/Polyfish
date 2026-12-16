@@ -1,4 +1,5 @@
 //! Structure-related actions (create, destroy)
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-16: create_structure undo keeps an existing unique-improvement entry.
 use crate::actions::city::add_population;
 use crate::actions::discovery::discover_tiles;
 use crate::actions::tech::unlock_tech;
@@ -79,14 +80,19 @@ pub fn create_structure(
     // that player here rather than whoever is to move (#40).
     let score_gain = structure_score;
     if score_gain > 0 {
-        if let Some(tribe) = state.tribes.get_mut(&pov_id) {
-            tribe.built_unique_improvements.insert(structure_type);
+        // Undo removes the entry only if this build added it: a second temple must
+        // not erase the first (mlhcorapi fork: fix for undo losing a temple).
+        let newly_recorded = state
+            .tribes
+            .get_mut(&pov_id)
+            .is_some_and(|tribe| tribe.built_unique_improvements.insert(structure_type));
+        if newly_recorded {
+            undos.push(Box::new(move |s| {
+                if let Some(t) = s.tribes.get_mut(&pov_id) {
+                    t.built_unique_improvements.remove(&structure_type);
+                }
+            }));
         }
-        undos.push(Box::new(move |s| {
-            if let Some(t) = s.tribes.get_mut(&pov_id) {
-                t.built_unique_improvements.remove(&structure_type);
-            }
-        }));
         if let Some(score_owner) = structure_score_owner(state, idx) {
             if let Some(tribe) = state.tribes.get_mut(&score_owner) {
                 tribe.score += score_gain;

@@ -1,3 +1,4 @@
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-16: player-state width taken from RawFeatures (was 10).
 //! Throughput microbenchmark for the MPSGraph eval path.
 //! Isolates forward cost from game simulation
 //! so the fixed-vs-per-row cost structure is measurable directly:
@@ -47,7 +48,7 @@ fn real_features() -> Vec<RawFeatures> {
 /// Tile the base features up to `batch` rows, flattened.
 fn flat_batch(base: &[RawFeatures], batch: usize) -> (Vec<f32>, Vec<f32>) {
     let mut spatial = Vec::with_capacity(batch * NUM_CHANNELS * MAP_SIZE * MAP_SIZE);
-    let mut player = Vec::with_capacity(batch * 10);
+    let mut player = Vec::with_capacity(batch * RawFeatures::PLAYER_STATE_DIM);
     for i in 0..batch {
         let f = &base[i % base.len()];
         spatial.extend_from_slice(&f.spatial);
@@ -78,7 +79,7 @@ fn main() {
         let up_start = Instant::now();
         for _ in 0..ITERS {
             let _sd = net.make_tensor_data(&spatial, &[b, NUM_CHANNELS, MAP_SIZE, MAP_SIZE]);
-            let _pd = net.make_tensor_data(&player, &[b, 10]);
+            let _pd = net.make_tensor_data(&player, &[b, RawFeatures::PLAYER_STATE_DIM]);
         }
         let upload_ms = up_start.elapsed().as_secs_f64() * 1000.0 / ITERS as f64;
 
