@@ -1,3 +1,4 @@
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-16: play and simulate paths bump counters under the `op-counters` feature.
 //! Main Game struct
 //!
 //! This is the primary interface for running the Polytopia simulation.
@@ -321,6 +322,8 @@ impl Game {
     }
 
     pub(crate) fn play_generated(&mut self, game_move: &dyn Move) -> Option<UndoCallback> {
+        #[cfg(feature = "op-counters")]
+        crate::op_counters::count_play();
         if self.state.settings._game_over {
             return None;
         }
@@ -425,6 +428,8 @@ impl Game {
         game_move: &dyn Move,
         rotation: Option<TurnRotation>,
     ) -> Option<UndoCallback> {
+        #[cfg(feature = "op-counters")]
+        crate::op_counters::count_simulate();
         if self.state.settings._game_over {
             return None;
         }

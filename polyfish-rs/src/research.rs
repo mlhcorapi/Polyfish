@@ -1,3 +1,4 @@
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-16: `fitness` made public (no behaviour change).
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use serde::{Deserialize, Serialize};
 
@@ -582,7 +583,10 @@ fn rule_score(state: &GameState, goals: &[i32], action: &dyn Move) -> u8 {
     }
 }
 
-fn fitness(game: &Game, pov: PlayerId) -> f32 {
+/// Expert's evaluation of `game` from `pov`'s side: ±1,000,000 for a decided match, otherwise
+/// a weighted material difference. Public in the mlhcorapi fork so that searches can use the
+/// same function (was private).
+pub fn fitness(game: &Game, pov: PlayerId) -> f32 {
     if let MatchResult::Won { winner } = result(game) {
         return if winner == pov {
             1_000_000.0

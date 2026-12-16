@@ -39,6 +39,8 @@ apple-metal = { version = "0.8.8", optional = true }
 
 [features]
 default = []
+# mlhcorapi fork, 2026-12-16: thread-local counts of legal-move generations and move executions.
+op-counters = []
 strategist-study = []
 cuda = ["candle-core/cuda", "candle-nn/cuda"]
 cudnn = ["cuda", "candle-core/cudnn"]
