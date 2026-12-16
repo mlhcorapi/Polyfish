@@ -1,3 +1,4 @@
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-16: player-state width taken from RawFeatures (was 10).
 //! Minimal isolated benchmark of the eval-server hot path: batched
 //! `forward_t` + full CPU readback, on a single thread with no MCTS, no
 //! actors, no channels. Used to decide whether the ~50ms/forward observed in
@@ -8,7 +9,7 @@
 
 use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
-use polyfish::ai::features::{MAP_SIZE, NUM_CHANNELS};
+use polyfish::ai::features::{MAP_SIZE, NUM_CHANNELS, RawFeatures};
 use polyfish::ai::network::PolyZeroNet;
 use std::time::Instant;
 
@@ -29,7 +30,7 @@ fn main() -> anyhow::Result<()> {
     let network = PolyZeroNet::new(VarBuilder::zeros(DType::F32, &device))?;
 
     let spatial_len = NUM_CHANNELS * MAP_SIZE * MAP_SIZE;
-    let player_len = 10;
+    let player_len = RawFeatures::PLAYER_STATE_DIM; // the network's width (16)
 
     let mut times_ms: Vec<f64> = Vec::with_capacity(iters);
     for i in 0..iters {
