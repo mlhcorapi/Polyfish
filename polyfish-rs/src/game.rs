@@ -1,4 +1,5 @@
 // Modified in the mlhcorapi/Polyfish fork, 2026-12-16: play and simulate paths bump counters under the `op-counters` feature.
+// Modified 2026-12-17 (Polytopia-Bot plan amendment 14): the counter is a span, timed as self-time when profiling.
 //! Main Game struct
 //!
 //! This is the primary interface for running the Polytopia simulation.
@@ -323,7 +324,7 @@ impl Game {
 
     pub(crate) fn play_generated(&mut self, game_move: &dyn Move) -> Option<UndoCallback> {
         #[cfg(feature = "op-counters")]
-        crate::op_counters::count_play();
+        let _span = crate::op_counters::span(crate::op_counters::PLAY);
         if self.state.settings._game_over {
             return None;
         }
@@ -429,7 +430,7 @@ impl Game {
         rotation: Option<TurnRotation>,
     ) -> Option<UndoCallback> {
         #[cfg(feature = "op-counters")]
-        crate::op_counters::count_simulate();
+        let _span = crate::op_counters::span(crate::op_counters::SIMULATE);
         if self.state.settings._game_over {
             return None;
         }

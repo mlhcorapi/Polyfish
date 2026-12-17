@@ -1,3 +1,6 @@
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-17 (Polytopia-Bot plan amendment 14): under `op-counters`, each
+// iteration, rollout move scoring and rollout evaluation is counted, and the search stops when an armed priced meter
+// is spent.
 use crate::ai::evaluator;
 use crate::ai::mcts::{MctsAnalysis, MctsNodeData, MoveEvaluation};
 use crate::ai::strategist_input::{retain_live, search_root_moves};
@@ -343,7 +346,14 @@ impl HeuristicMctsAgent {
             }
         }
 
-        for _ in 0..self.iterations {
+        for _i in 0..self.iterations {
+            // A metered search always runs its first iteration (the floor), then stops once the meter is spent.
+            #[cfg(feature = "op-counters")]
+            if _i > 0 && crate::op_counters::exhausted() {
+                break;
+            }
+            #[cfg(feature = "op-counters")]
+            let _span = crate::op_counters::span(crate::op_counters::ITERATION);
             self.search_iteration(game, &mut root, player_id);
         }
         (root, filtered_end_turn)
@@ -602,8 +612,8 @@ impl HeuristicMctsAgent {
                 .iter()
                 .enumerate()
                 .max_by(|(_, a), (_, b)| {
-                    let sa = crate::ai::scoring::score_move(game, a.as_ref());
-                    let sb = crate::ai::scoring::score_move(game, b.as_ref());
+                    let sa = scored(game, a.as_ref());
+                    let sb = scored(game, b.as_ref());
                     sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal)
                 })
                 .map(|(i, _)| i)
@@ -618,7 +628,11 @@ impl HeuristicMctsAgent {
         }
 
         // Evaluate at turn boundary
-        let score = evaluator::evaluate_state(&game.state, pov);
+        let score = {
+            #[cfg(feature = "op-counters")]
+            let _span = crate::op_counters::span(crate::op_counters::EVAL);
+            evaluator::evaluate_state(&game.state, pov)
+        };
 
         // Undo all rollout moves
         while let Some(undo) = undos.pop() {
@@ -718,4 +732,12 @@ impl StateDiffGreedyAgent {
     ) -> (Option<Box<dyn Move>>, Vec<crate::ai::mcts_types::MoveVisit>) {
         (self.select_move(game), Vec::new())
     }
+}
+
+/// A rollout's move score, counted as one `SCORE` operation under `op-counters`.
+#[inline]
+fn scored(game: &Game, m: &dyn Move) -> f32 {
+    #[cfg(feature = "op-counters")]
+    let _span = crate::op_counters::span(crate::op_counters::SCORE);
+    crate::ai::scoring::score_move(game, m)
 }
