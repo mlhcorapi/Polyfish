@@ -1,4 +1,6 @@
 // Modified in the mlhcorapi/Polyfish fork, 2026-12-16: `fitness` made public (no behaviour change).
+// Modified 2026-12-17 (Polytopia-Bot plan amendment 14): under `op-counters`, `observation` and Expert's rollout
+// clones and `fitness` calls are counted, and Expert's search also stops when an armed priced meter is spent.
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use serde::{Deserialize, Serialize};
 
@@ -228,6 +230,8 @@ pub fn result(game: &Game) -> MatchResult {
 
 /// The acting player's board and public information, with unexplored terrain set to Fog.
 pub fn observation(game: &Game, pov: PlayerId) -> Game {
+    #[cfg(feature = "op-counters")]
+    let _span = crate::op_counters::span(crate::op_counters::COPY);
     let src = &game.state;
     if !src.settings._fow {
         return game.clone();
@@ -614,6 +618,19 @@ pub fn fitness(game: &Game, pov: PlayerId) -> f32 {
         .sum()
 }
 
+/// True once an armed `op_counters` meter is spent (never without the `op-counters` feature or an armed meter).
+#[inline]
+fn metered_out() -> bool {
+    #[cfg(feature = "op-counters")]
+    {
+        crate::op_counters::exhausted()
+    }
+    #[cfg(not(feature = "op-counters"))]
+    {
+        false
+    }
+}
+
 fn rolling_horizon(
     root: &Game,
     root_actions: &[&Box<dyn Move>],
@@ -623,14 +640,18 @@ fn rolling_horizon(
     let mut best = std::array::from_fn::<usize, RHEA_HORIZON, _>(|_| rng.random::<u64>() as usize);
     let mut best_score = f32::NEG_INFINITY;
     let mut advances = 0;
-    while advances < budget {
+    while advances < budget && !metered_out() {
         let mut candidate = best;
         if advances > 0 {
             candidate[rng.random_range(0..RHEA_HORIZON)] = rng.random::<u64>() as usize;
         }
-        let mut trial = root.clone();
+        let mut trial = {
+            #[cfg(feature = "op-counters")]
+            let _span = crate::op_counters::span(crate::op_counters::COPY);
+            root.clone()
+        };
         for (ply, &gene) in candidate.iter().enumerate() {
-            if advances == budget || result(&trial) != MatchResult::InProgress {
+            if advances == budget || metered_out() || result(&trial) != MatchResult::InProgress {
                 break;
             }
             let later;
@@ -648,7 +669,11 @@ fn rolling_horizon(
                 break;
             }
         }
-        let score = fitness(&trial, root.current_player_id());
+        let score = {
+            #[cfg(feature = "op-counters")]
+            let _span = crate::op_counters::span(crate::op_counters::EVAL);
+            fitness(&trial, root.current_player_id())
+        };
         if score >= best_score {
             best_score = score;
             best = candidate;
