@@ -642,6 +642,11 @@ fn rolling_horizon(
     let mut advances = 0;
     // A metered search always makes its first advance (the floor), then stops once the meter is spent.
     while advances < budget && (advances == 0 || !metered_out()) {
+        // One rollout's own work (the mutation, ordering each ply's candidates, the result checks, dropping the
+        // trial) is one `ITERATION` under `op-counters`; its nested operations are timed apart (MAGAT's rule: fold
+        // cheap bookkeeping into a coarser span). Declared first, so it closes after `trial` is dropped.
+        #[cfg(feature = "op-counters")]
+        let _rollout = crate::op_counters::span(crate::op_counters::ITERATION);
         let mut candidate = best;
         if advances > 0 {
             candidate[rng.random_range(0..RHEA_HORIZON)] = rng.random::<u64>() as usize;

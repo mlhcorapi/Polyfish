@@ -1,5 +1,5 @@
 // Added in the mlhcorapi/Polyfish fork, 2026-12-16: operation counters for search-cost reporting.
-// Extended 2026-12-17 (Polytopia-Bot plan amendment 14): copies, evaluations, move scorings and MCTS iterations,
+// Extended 2026-12-17 (Polytopia-Bot plan amendment 14): copies, evaluations, move scorings and search iterations,
 // self-time profiling, and a priced stop meter, after MAGAT's `magat.meter.Meter`.
 //! Thread-local counts of the operations a search pays for, their self-time when profiling, and an optional
 //! priced budget that the Expert and heuristic MCTS searches stop on.
@@ -28,7 +28,9 @@ pub const COPY: usize = 3;
 pub const EVAL: usize = 4;
 /// Heuristic MCTS's greedy rollout scoring one move (`ai::scoring::score_move`).
 pub const SCORE: usize = 5;
-/// One heuristic MCTS iteration's own bookkeeping (selection, expansion, backup), nested operations excluded.
+/// One search iteration's own bookkeeping, nested operations excluded: a heuristic MCTS iteration (selection,
+/// expansion, backup), or one Expert rolling-horizon rollout (mutation, candidate ordering, result checks, dropping
+/// the trial copy).
 pub const ITERATION: usize = 6;
 /// The number of kinds.
 pub const KINDS: usize = 7;
@@ -59,7 +61,7 @@ pub struct OpCounts {
     pub evals: u64,
     /// Moves scored by heuristic MCTS's rollouts.
     pub scores: u64,
-    /// Heuristic MCTS iterations.
+    /// Search iterations: heuristic MCTS iterations and Expert rollouts.
     pub iterations: u64,
 }
 
