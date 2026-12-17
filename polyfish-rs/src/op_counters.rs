@@ -128,6 +128,25 @@ pub fn nanos() -> [u64; KINDS] {
     NANOS.with(|c| std::array::from_fn(|k| c[k].get()))
 }
 
+/// The cost of one profiled span with no work inside (opened and closed), in nanoseconds, over `n` spans on this
+/// thread: what profiling adds to each counted operation. It leaves no trace: the counts, nanoseconds and the
+/// profiling switch are restored.
+pub fn span_overhead_ns(n: usize) -> f64 {
+    let counts = counts_array();
+    let ns = nanos();
+    let was = PROFILE.with(Cell::get);
+    set_profile(true);
+    let t0 = Instant::now();
+    for _ in 0..n {
+        let _s = span(ITERATION);
+    }
+    let per = t0.elapsed().as_nanos() as f64 / n.max(1) as f64;
+    COUNTS.with(|c| c.iter().zip(counts).for_each(|(x, v)| x.set(v)));
+    NANOS.with(|c| c.iter().zip(ns).for_each(|(x, v)| x.set(v)));
+    set_profile(was);
+    per
+}
+
 /// One occurrence of an operation: counted at once, and timed as self-time until dropped when profiling.
 pub struct Span {
     kind: usize,
@@ -199,6 +218,11 @@ pub fn arm(prices: [f64; KINDS], limit: f64) {
 /// Disarms this thread's meter; [`exhausted`] is false again.
 pub fn disarm() {
     METER.with(|m| *m.borrow_mut() = None);
+}
+
+/// True while this thread's meter is armed.
+pub fn armed() -> bool {
+    METER.with(|m| m.borrow().is_some())
 }
 
 /// The units spent since the meter was armed (0 when it is not).

@@ -640,7 +640,8 @@ fn rolling_horizon(
     let mut best = std::array::from_fn::<usize, RHEA_HORIZON, _>(|_| rng.random::<u64>() as usize);
     let mut best_score = f32::NEG_INFINITY;
     let mut advances = 0;
-    while advances < budget && !metered_out() {
+    // A metered search always makes its first advance (the floor), then stops once the meter is spent.
+    while advances < budget && (advances == 0 || !metered_out()) {
         let mut candidate = best;
         if advances > 0 {
             candidate[rng.random_range(0..RHEA_HORIZON)] = rng.random::<u64>() as usize;
@@ -651,7 +652,10 @@ fn rolling_horizon(
             root.clone()
         };
         for (ply, &gene) in candidate.iter().enumerate() {
-            if advances == budget || metered_out() || result(&trial) != MatchResult::InProgress {
+            if advances == budget
+                || (advances > 0 && metered_out())
+                || result(&trial) != MatchResult::InProgress
+            {
                 break;
             }
             let later;

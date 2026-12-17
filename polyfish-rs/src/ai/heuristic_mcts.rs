@@ -346,9 +346,10 @@ impl HeuristicMctsAgent {
             }
         }
 
-        for _ in 0..self.iterations {
+        for _i in 0..self.iterations {
+            // A metered search always runs its first iteration (the floor), then stops once the meter is spent.
             #[cfg(feature = "op-counters")]
-            if crate::op_counters::exhausted() {
+            if _i > 0 && crate::op_counters::exhausted() {
                 break;
             }
             #[cfg(feature = "op-counters")]
