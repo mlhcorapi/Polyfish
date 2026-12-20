@@ -336,7 +336,8 @@ pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback
             let was_connected = city.connected_to_capital;
             let owed = (city.level - 1).max(0) as usize;
             if city.rewards.len() < owed {
-                city.rewards.resize(owed, crate::types::CityRewardType::None);
+                city.rewards
+                    .resize(owed, crate::types::CityRewardType::None);
             }
 
             // What the city itself carries: level, population and parks. Its
@@ -450,13 +451,19 @@ pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback
                 state,
                 pov_id,
                 None,
-                Some(crate::functions::get_square_indices(tile_idx, radius, state.settings.size)),
+                Some(crate::functions::get_square_indices(
+                    tile_idx,
+                    radius,
+                    state.settings.size,
+                )),
             ));
 
             // Rules v123 (Polytopia-Bot plan 11, row D3): taking a capital ends every embassy with the player who held
             // it, and the capture is a hostile action against that player (T3's `capture::city`).
             if old_capital_val > 0 {
-                undos.push(crate::actions::diplomacy::end_embassies_with(state, tile_owner));
+                undos.push(crate::actions::diplomacy::end_embassies_with(
+                    state, tile_owner,
+                ));
             }
             undos.push(crate::actions::diplomacy::hostile(state, tile_owner));
 
@@ -507,7 +514,6 @@ pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback
             undos.push(crate::actions::connection::update_capital_connections(
                 state, tile_owner,
             ));
-
         }
     } else {
         // Case 2: Capture Neutral Village (New City)

@@ -34,14 +34,20 @@ impl Move for AttackMove {
         // target unit's owner unless it is protected (row D5).
         let mover = state.settings.current_player_turn_id;
         let victim = {
-            let infiltrate = crate::functions::get_unit_at(state, self.src_index)
-                .is_some_and(|u| crate::functions::has_skill(u, crate::types::SkillType::Infiltrate));
+            let infiltrate =
+                crate::functions::get_unit_at(state, self.src_index).is_some_and(|u| {
+                    crate::functions::has_skill(u, crate::types::SkillType::Infiltrate)
+                });
             let tile = state.tiles.get(&self.target_index);
             if infiltrate {
                 tile.map_or(0, |t| t.owner)
             } else {
                 let owner = tile.and_then(|t| t._unit_owner_id).unwrap_or(0);
-                if crate::functions::is_protected(state, mover, owner) { 0 } else { owner }
+                if crate::functions::is_protected(state, mover, owner) {
+                    0
+                } else {
+                    owner
+                }
             }
         };
         let result = self.execute_attack(state)?;
@@ -98,9 +104,11 @@ impl AttackMove {
         // Moth (Cymanti) keeps its own path until the special tribes' phase.
         {
             let attacker = &state.tribes[&attacker_owner].units[attacker_idx];
-            let infiltrator = crate::functions::has_skill(attacker, crate::types::SkillType::Infiltrate)
-                && attacker.unit_type != crate::types::UnitType::Moth;
-            let city_owner = crate::functions::get_city_at(state, self.target_index).map(|c| c.owner);
+            let infiltrator =
+                crate::functions::has_skill(attacker, crate::types::SkillType::Infiltrate)
+                    && attacker.unit_type != crate::types::UnitType::Moth;
+            let city_owner =
+                crate::functions::get_city_at(state, self.target_index).map(|c| c.owner);
             if infiltrator && city_owner.is_some_and(|o| o != attacker_owner) {
                 let undo = crate::actions::units::infiltrate_city(
                     state,

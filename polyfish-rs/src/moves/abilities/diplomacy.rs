@@ -68,7 +68,12 @@ impl Move for BreakPeaceMove {
                 .units
                 .iter()
                 .enumerate()
-                .filter(|(_, u)| state.tiles.get(&u.coords.idx).is_some_and(|tile| tile.owner == target_id))
+                .filter(|(_, u)| {
+                    state
+                        .tiles
+                        .get(&u.coords.idx)
+                        .is_some_and(|tile| tile.owner == target_id)
+                })
                 .map(|(i, u)| (u.coords.idx, i))
                 .collect();
             doomed.sort_unstable();
@@ -77,15 +82,24 @@ impl Move for BreakPeaceMove {
         let mut by_index = doomed;
         by_index.sort_unstable_by(|a, b| b.cmp(a));
         for unit_idx in by_index {
-            let poisoned = state.tribes.get_mut(&pov_id).is_some_and(|t| t.units[unit_idx].effects.remove(&UnitEffect::Poison));
+            let poisoned = state
+                .tribes
+                .get_mut(&pov_id)
+                .is_some_and(|t| t.units[unit_idx].effects.remove(&UnitEffect::Poison));
             if poisoned {
                 undos.push(Box::new(move |s: &mut GameState| {
-                    if let Some(u) = s.tribes.get_mut(&pov_id).and_then(|t| t.units.get_mut(unit_idx)) {
+                    if let Some(u) = s
+                        .tribes
+                        .get_mut(&pov_id)
+                        .and_then(|t| t.units.get_mut(unit_idx))
+                    {
                         u.effects.insert(UnitEffect::Poison);
                     }
                 }) as UndoCallback);
             }
-            undos.push(crate::actions::units::remove_unit_counted(state, pov_id, unit_idx, None, None, true));
+            undos.push(crate::actions::units::remove_unit_counted(
+                state, pov_id, unit_idx, None, None, true,
+            ));
         }
 
         // Every other unit of the breaker is done for the turn; the turn itself goes on.
@@ -268,7 +282,9 @@ impl Move for EstablishEmbassyMove {
 
         let mut undos = Vec::new();
         undos.push(spend_stars(state, cost));
-        undos.push(update_relation(state, pov_id, opp_id, true, |r| r.embassy_level = 1));
+        undos.push(update_relation(state, pov_id, opp_id, true, |r| {
+            r.embassy_level = 1
+        }));
 
         // The host meets the builder (star exchange included); a host with Diplomacy meeting it now explores the
         // builder's capital.
@@ -287,13 +303,17 @@ impl Move for EstablishEmbassyMove {
                 .filter(|(_, t)| t.capital_of == pov_id)
                 .map(|(&i, _)| i)
                 .collect();
-            undos.push(crate::actions::discovery::explore_for(state, opp_id, capital));
+            undos.push(crate::actions::discovery::explore_for(
+                state, opp_id, capital,
+            ));
         }
 
         // The builder explores the host's capital and the tiles around it.
         let mut around = crate::functions::get_adjacent_indices(state, self.target_index, 1);
         around.push(self.target_index);
-        undos.push(crate::actions::discovery::explore_for(state, pov_id, around));
+        undos.push(crate::actions::discovery::explore_for(
+            state, pov_id, around,
+        ));
 
         Ok(MoveResult {
             undo: chain_undos(undos),
@@ -499,7 +519,10 @@ pub fn generate_diplomacy_moves(state: &GameState, moves: &mut Vec<Box<dyn Move>
         }
         if has_diplomacy && !relation.is_some_and(|r| r.embassy_level > 0) && tribe.stars >= cost {
             if let Some(other_capital) = crate::functions::get_capital_city(state, other_id) {
-                moves.push(Box::new(EstablishEmbassyMove::new(other_capital.idx, other_id)));
+                moves.push(Box::new(EstablishEmbassyMove::new(
+                    other_capital.idx,
+                    other_id,
+                )));
             }
         }
         if may_offer && !at_peace {
@@ -510,7 +533,8 @@ pub fn generate_diplomacy_moves(state: &GameState, moves: &mut Vec<Box<dyn Move>
                 .and_then(|t| t.relations.get(&pov_id))
                 .is_some_and(|r| r.has_offered_peace);
             if !offered_to_us && !offered_by_us {
-                let own_capital = crate::functions::get_best_capital(state, pov_id).map_or(0, |c| c.idx);
+                let own_capital =
+                    crate::functions::get_best_capital(state, pov_id).map_or(0, |c| c.idx);
                 moves.push(Box::new(PeaceTreatyMove::new(own_capital, other_id)));
             }
         }

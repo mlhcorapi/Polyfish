@@ -76,7 +76,8 @@ impl Game {
         // Rules v123 (Polytopia-Bot plan 11, row D2): a player may resign while a peace offer waits for its answer too.
         if moves.first().is_some_and(|m| {
             m.move_type() == MoveType::EndTurn
-                || m.ability_type().is_ok_and(|a| a == crate::types::AbilityType::PeaceRequestResponse)
+                || m.ability_type()
+                    .is_ok_and(|a| a == crate::types::AbilityType::PeaceRequestResponse)
         }) && self.state.tribes.contains_key(&self.current_player_id())
         {
             moves.push(Box::new(ResignMove));

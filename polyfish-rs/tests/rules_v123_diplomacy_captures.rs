@@ -63,7 +63,9 @@ fn board() -> GameState {
         tribe.tech_vanilla = vec![tech(TechnologyType::Basic)];
         tribe.starting_tile_coords = Coords::from_index(capital, SIZE);
         tribe.known_players.insert(3 - id);
-        tribe.relations.insert(3 - id, DiplomacyRelationState::default());
+        tribe
+            .relations
+            .insert(3 - id, DiplomacyRelationState::default());
         state.tribes.insert(id, tribe);
         add_city(&mut state, id, capital, true);
     }
@@ -187,9 +189,9 @@ fn diplomacy(state: &GameState) -> Vec<(AbilityType, Option<i32>, Option<i32>)> 
 }
 
 fn find(state: &GameState, ability: AbilityType) -> Option<Action> {
-    legal(state).into_iter().find(
-        |a| matches!(a, Action::Ability { ability: found, .. } if *found == ability),
-    )
+    legal(state)
+        .into_iter()
+        .find(|a| matches!(a, Action::Ability { ability: found, .. } if *found == ability))
 }
 
 fn attack(from: i32, to: i32) -> Action {
@@ -246,7 +248,9 @@ fn c3_infiltration() {
         let mine: Vec<&UnitState> = game.state.tribes[&1].units.iter().collect();
         assert!(unit_at(&game.state, idx(4, 4)).is_none_or(|u| u.unit_type != UnitType::Cloak));
         assert_eq!(
-            mine.iter().filter(|u| u.unit_type == UnitType::Dagger).count(),
+            mine.iter()
+                .filter(|u| u.unit_type == UnitType::Dagger)
+                .count(),
             daggers,
             "level {level}"
         );
@@ -280,7 +284,11 @@ fn c5_unchosen_rewards_stay_with_the_city() {
         let action = capture_at(&state, city);
         let mut game = game(state);
         let _undo = game.play(&action).unwrap();
-        let captured = game.state.tribes[&1].cities.iter().find(|c| c.idx == city).unwrap();
+        let captured = game.state.tribes[&1]
+            .cities
+            .iter()
+            .find(|c| c.idx == city)
+            .unwrap();
         let expected = if chosen {
             vec![CityRewardType::Workshop, CityRewardType::CityWall]
         } else {
@@ -288,7 +296,9 @@ fn c5_unchosen_rewards_stay_with_the_city() {
         };
         assert_eq!(captured.rewards, expected);
         assert!(
-            !legal(&game.state).iter().any(|a| matches!(a, Action::Reward { .. })),
+            !legal(&game.state)
+                .iter()
+                .any(|a| matches!(a, Action::Reward { .. })),
             "chosen {chosen}"
         );
     }
@@ -307,7 +317,13 @@ fn d1_peace_offers_need_the_setting_and_strategy() {
         if let Some(offer) = offer {
             let mut game = game(state);
             let _undo = game.play(&offer).unwrap();
-            assert!(game.state.tribes[&2].relations.get(&1).unwrap().has_offered_peace);
+            assert!(
+                game.state.tribes[&2]
+                    .relations
+                    .get(&1)
+                    .unwrap()
+                    .has_offered_peace
+            );
             // no second offer while one waits
             assert!(find(&game.state, AbilityType::PeaceTreaty).is_none());
         }
@@ -339,7 +355,11 @@ fn d2_a_waiting_offer_is_answered_first() {
                 _ => None,
             })
             .collect();
-        let expected = if setting { vec![Some(0), Some(1)] } else { vec![Some(0)] };
+        let expected = if setting {
+            vec![Some(0), Some(1)]
+        } else {
+            vec![Some(0)]
+        };
         assert_eq!(answers, expected);
         assert_eq!(actions.len(), answers.len() + 1, "{actions:?}");
         assert!(actions.contains(&Action::Resign));
@@ -353,7 +373,13 @@ fn d2_a_waiting_offer_is_answered_first() {
             let _undo = game.play(&accept).unwrap();
             assert_eq!(game.state.tribes[&1].relations.get(&2).unwrap().state, 1);
             assert_eq!(game.state.tribes[&2].relations.get(&1).unwrap().state, 1);
-            assert!(!game.state.tribes[&1].relations.get(&2).unwrap().has_offered_peace);
+            assert!(
+                !game.state.tribes[&1]
+                    .relations
+                    .get(&2)
+                    .unwrap()
+                    .has_offered_peace
+            );
             assert!(legal(&game.state).contains(&Action::EndTurn));
         }
     }
@@ -432,12 +458,22 @@ fn d3_an_attack_ends_embassies() {
         relation(&mut state, 2, 1).embassy_level = 1;
         unit(&mut state, 1, idx(3, 3), UnitType::Warrior);
         unit(&mut state, 2, idx(4, 3), UnitType::Warrior);
-        let action = if hostile { attack(idx(3, 3), idx(4, 3)) } else { step(idx(3, 3), idx(2, 3)) };
+        let action = if hostile {
+            attack(idx(3, 3), idx(4, 3))
+        } else {
+            step(idx(3, 3), idx(2, 3))
+        };
         let mut game = game(state);
         let _undo = game.play(&action).unwrap();
         let s = &game.state;
-        assert_eq!(s.tribes[&1].relations.get(&2).unwrap().embassy_level, if hostile { 0 } else { 1 });
-        assert_eq!(s.tribes[&2].relations.get(&1).unwrap().embassy_level, if hostile { 0 } else { 1 });
+        assert_eq!(
+            s.tribes[&1].relations.get(&2).unwrap().embassy_level,
+            if hostile { 0 } else { 1 }
+        );
+        assert_eq!(
+            s.tribes[&2].relations.get(&1).unwrap().embassy_level,
+            if hostile { 0 } else { 1 }
+        );
         assert_eq!(polyfish::functions::is_at_war(s, 1, 2), hostile);
     }
 }
@@ -452,7 +488,14 @@ fn d3_stopping_on_a_city_is_hostile() {
         let to = if onto { idx(5, 5) } else { idx(5, 4) };
         let mut game = game(state);
         let _undo = game.play(&step(idx(4, 4), to)).unwrap();
-        assert_eq!(game.state.tribes[&1].relations.get(&2).unwrap().embassy_level, if onto { 0 } else { 1 });
+        assert_eq!(
+            game.state.tribes[&1]
+                .relations
+                .get(&2)
+                .unwrap()
+                .embassy_level,
+            if onto { 0 } else { 1 }
+        );
     }
 }
 
@@ -479,7 +522,10 @@ fn d4_breaking_peace() {
     assert_eq!(s.settings.current_player_turn_id, 1);
     for (a, b) in [(1, 2), (2, 1)] {
         let r = &s.tribes[&a].relations.get(&b).unwrap();
-        assert_eq!((r.state, r.truce_breaker, r.last_peace_broken_turn), (0, 1, 5));
+        assert_eq!(
+            (r.state, r.truce_breaker, r.last_peace_broken_turn),
+            (0, 1, 5)
+        );
     }
     assert!(polyfish::functions::is_protected(s, 1, 2));
     assert!(polyfish::functions::is_protected(s, 2, 1));
@@ -510,7 +556,9 @@ fn d5_the_cool_down_protects() {
         let actions = legal(&state);
         assert_eq!(actions.contains(&attack(idx(3, 3), idx(4, 3))), !cool_down);
         assert_eq!(
-            actions.iter().any(|a| matches!(a, Action::Capture { source, .. } if *source == idx(5, 5))),
+            actions
+                .iter()
+                .any(|a| matches!(a, Action::Capture { source, .. } if *source == idx(5, 5))),
             !cool_down
         );
     }
@@ -568,7 +616,11 @@ fn d6_embassy_income() {
         let builder = get_total_production(&state, &state.tribes[&1].cities);
         let host = get_city_production(&state, &state.tribes[&2].cities[0]);
         // a level 1 capital makes 2 on its own
-        assert_eq!((builder, host), (2 + pay, 2 + pay), "{embassy} {at_peace} {at_war}");
+        assert_eq!(
+            (builder, host),
+            (2 + pay, 2 + pay),
+            "{embassy} {at_peace} {at_war}"
+        );
     }
 }
 
@@ -580,7 +632,10 @@ fn d6_a_siege_stops_the_builders_share() {
         let mut state = board();
         relation(&mut state, 1, 2).embassy_level = 1;
         unit(&mut state, owner, idx(5, 5), UnitType::Warrior);
-        assert_eq!(get_total_production(&state, &state.tribes[&1].cities), 2 + pay);
+        assert_eq!(
+            get_total_production(&state, &state.tribes[&1].cities),
+            2 + pay
+        );
     }
 }
 
@@ -594,7 +649,10 @@ fn m4_no_stop_on_a_cool_down_partners_city() {
             relation(&mut state, 1, 2).truce_breaker = 2;
         }
         unit(&mut state, 1, idx(4, 4), UnitType::Warrior);
-        assert_eq!(legal(&state).contains(&step(idx(4, 4), idx(5, 5))), !cool_down);
+        assert_eq!(
+            legal(&state).contains(&step(idx(4, 4), idx(5, 5))),
+            !cool_down
+        );
     }
 }
 
@@ -610,7 +668,8 @@ fn a_pushed_unit_does_not_stomp() {
         give(&mut state, 1, &[TechnologyType::Sailing]);
         unit(&mut state, 1, idx(2, 3), UnitType::Juggernaut);
         unit(&mut state, 2, idx(4, 4), UnitType::Warrior);
-        let _undo = polyfish::actions::units::step_unit_as(&mut state, 1, 0, idx(3, 3), true, pushed);
+        let _undo =
+            polyfish::actions::units::step_unit_as(&mut state, 1, 0, idx(3, 3), true, pushed);
         assert_eq!(unit_at(&state, idx(4, 4)).unwrap().health == 10.0, pushed);
     }
 }

@@ -98,7 +98,12 @@ pub fn embassy_cost(state: &GameState, builder: PlayerId) -> i32 {
 
 /// The other players in turn order after `player`, wrapping around (T3's `block_seat`).
 pub fn others_in_turn_order(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
-    let mut ids: Vec<PlayerId> = state.tribes.keys().copied().filter(|&id| id != player).collect();
+    let mut ids: Vec<PlayerId> = state
+        .tribes
+        .keys()
+        .copied()
+        .filter(|&id| id != player)
+        .collect();
     ids.sort_unstable_by_key(|&id| (id < player, id));
     ids
 }
@@ -128,8 +133,8 @@ pub fn start_turn(state: &mut GameState, owner: PlayerId) -> UndoCallback {
         }
         let drop_offer = r.has_offered_peace && !is_alive(state, q);
         let broken = r.last_peace_broken_turn;
-        let end_cool_down =
-            r.truce_breaker != 0 && ((q < owner && broken < turn) || (q > owner && broken + 1 < turn));
+        let end_cool_down = r.truce_breaker != 0
+            && ((q < owner && broken < turn) || (q > owner && broken + 1 < turn));
         if drop_offer || end_cool_down {
             changes.push((q, drop_offer, end_cool_down));
         }
@@ -155,7 +160,11 @@ pub fn start_turn(state: &mut GameState, owner: PlayerId) -> UndoCallback {
 /// peace is free again from its next turn and the other side's cool-down lasts through its own turn.
 pub fn end_turn(state: &mut GameState, owner: PlayerId) -> UndoCallback {
     let others: Vec<PlayerId> = state.tribes.get(&owner).map_or_else(Vec::new, |t| {
-        t.relations.iter().filter(|(_, r)| r.truce_breaker != 0).map(|(&q, _)| q).collect()
+        t.relations
+            .iter()
+            .filter(|(_, r)| r.truce_breaker != 0)
+            .map(|(&q, _)| q)
+            .collect()
     });
     chain_undos(
         others

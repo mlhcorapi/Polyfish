@@ -616,10 +616,15 @@ impl Game {
         // Rules v123 (Polytopia-Bot plan 11, row C3): the riot of an infiltrated city ends at the end of its owner's
         // turn (T3's `core::end_turn`).
         if let Some(tribe) = state.tribes.get_mut(&active_pov) {
-            let ended: Vec<i32> = tribe.cities.iter_mut().filter(|c| c.riot).map(|c| {
-                c.riot = false;
-                c.idx
-            }).collect();
+            let ended: Vec<i32> = tribe
+                .cities
+                .iter_mut()
+                .filter(|c| c.riot)
+                .map(|c| {
+                    c.riot = false;
+                    c.idx
+                })
+                .collect();
             if !ended.is_empty() {
                 undos.push(Box::new(move |s| {
                     if let Some(t) = s.tribes.get_mut(&active_pov) {
@@ -697,7 +702,10 @@ impl Game {
         let senders: Vec<PlayerId> = actions::diplomacy::others_in_turn_order(state, new_pov)
             .into_iter()
             .filter(|q| {
-                state.tribes[&new_pov].relations.get(q).is_some_and(|r| r.has_offered_peace)
+                state.tribes[&new_pov]
+                    .relations
+                    .get(q)
+                    .is_some_and(|r| r.has_offered_peace)
                     && actions::diplomacy::is_alive(state, *q)
             })
             .collect();

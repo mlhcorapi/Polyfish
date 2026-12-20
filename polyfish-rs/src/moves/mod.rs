@@ -334,7 +334,11 @@ fn generate_capture_moves(state: &GameState, unit: &UnitState, moves: &mut Vec<B
                 // row D5): not a protected player's city (T3's `capture`).
                 if tile_owner.is_none()
                     || (tile_owner != Some(unit.owner)
-                        && !crate::functions::is_protected(state, unit.owner, tile_owner.unwrap_or(0)))
+                        && !crate::functions::is_protected(
+                            state,
+                            unit.owner,
+                            tile_owner.unwrap_or(0),
+                        ))
                 {
                     moves.push(Box::new(CaptureMove::new(idx)));
                 }
@@ -1109,7 +1113,9 @@ fn generate_attack_moves(
             if explored(target_idx)
                 && crate::functions::is_enemy_city(state, target_idx, unit.owner)
                 && !crate::functions::is_under_siege(state, target_idx)
-                && city.is_some_and(|c| !c.riot && !crate::functions::is_protected(state, unit.owner, c.owner))
+                && city.is_some_and(|c| {
+                    !c.riot && !crate::functions::is_protected(state, unit.owner, c.owner)
+                })
             {
                 moves.push(Box::new(AttackMove::new(from_idx, target_idx)));
             }

@@ -2086,7 +2086,11 @@ pub fn infiltration_spawn_order(state: &GameState, owner: PlayerId, city_idx: i3
             continue;
         };
         let ruled = tile.owner == city_owner
-            && (i == city_idx || tile.ruling_city_coords.as_ref().is_some_and(|c| c.idx == city_idx));
+            && (i == city_idx
+                || tile
+                    .ruling_city_coords
+                    .as_ref()
+                    .is_some_and(|c| c.idx == city_idx));
         let terrain = tile.terrain_type;
         let water = matches!(terrain, TerrainType::Water | TerrainType::Ocean);
         let structure = crate::functions::get_structure_type_at(state, i);
@@ -2103,11 +2107,22 @@ pub fn infiltration_spawn_order(state: &GameState, owner: PlayerId, city_idx: i3
             || (terrain == TerrainType::Forest && has(TechnologyType::Archery))
             || (water && has(TechnologyType::Aquatism));
         let known_resource = structure.is_none()
-            && state.resources.get(&i).and_then(|r| r.as_ref()).is_some_and(|r| {
-                crate::functions::is_resource_visible_to_tribe(state, r.resource_type, owner, Some(i))
-            });
+            && state
+                .resources
+                .get(&i)
+                .and_then(|r| r.as_ref())
+                .is_some_and(|r| {
+                    crate::functions::is_resource_visible_to_tribe(
+                        state,
+                        r.resource_type,
+                        owner,
+                        Some(i),
+                    )
+                });
         let words = [i % size, i / size, state.settings.turn];
-        let noise = crate::hash::get_hash(seed, &[crate::hash::get_hash(seed, &words) as i32]) as f32 * 0.1f32
+        let noise = crate::hash::get_hash(seed, &[crate::hash::get_hash(seed, &words) as i32])
+            as f32
+            * 0.1f32
             / 4294967296.0f32;
         let city = crate::functions::get_city_at(state, i).is_some();
         let priority = noise + city as i32 as f32 * 2.0 - water as i32 as f32 * 0.1
@@ -2131,12 +2146,16 @@ pub fn infiltrate_city(
     target_city_idx: i32,
 ) -> UndoCallback {
     let mut undos: Vec<UndoCallback> = Vec::new();
-    let Some((city_owner, production, level)) = crate::functions::get_city_at(state, target_city_idx)
-        .map(|c| (c.owner, c.production, c.level))
+    let Some((city_owner, production, level)) =
+        crate::functions::get_city_at(state, target_city_idx)
+            .map(|c| (c.owner, c.production, c.level))
     else {
         return Box::new(|_| {});
     };
-    let capital = state.tiles.get(&target_city_idx).is_some_and(|t| t.capital_of == city_owner);
+    let capital = state
+        .tiles
+        .get(&target_city_idx)
+        .is_some_and(|t| t.capital_of == city_owner);
     let innate = (production + capital as i32).max(0);
     let count = level.clamp(0, 5) as usize;
 
@@ -2145,7 +2164,10 @@ pub fn infiltrate_city(
 
     // 2. The city's unit takes a Dagger's attack.
     let defender = state.tribes.iter().find_map(|(&o, t)| {
-        t.units.iter().position(|u| u.coords.idx == target_city_idx).map(|i| (o, i))
+        t.units
+            .iter()
+            .position(|u| u.coords.idx == target_city_idx)
+            .map(|i| (o, i))
     });
     if let Some((def_owner, def_idx)) = defender.filter(|&(o, _)| o > 0 && o != unit_owner) {
         let dagger = get_unit_setting(UnitType::Dagger);
@@ -2167,12 +2189,18 @@ pub fn infiltrate_city(
         unit.health -= damage;
         let dead = unit.health <= 0.0;
         undos.push(Box::new(move |s: &mut GameState| {
-            if let Some(u) = s.tribes.get_mut(&def_owner).and_then(|t| t.units.get_mut(def_idx)) {
+            if let Some(u) = s
+                .tribes
+                .get_mut(&def_owner)
+                .and_then(|t| t.units.get_mut(def_idx))
+            {
                 u.health = old_health;
             }
         }));
         for effect in [UnitEffect::Bubble, UnitEffect::Swift] {
-            undos.push(crate::actions::try_remove_effect(state, def_owner, def_idx, effect));
+            undos.push(crate::actions::try_remove_effect(
+                state, def_owner, def_idx, effect,
+            ));
         }
         if dead {
             undos.push(remove_unit(state, def_owner, def_idx, None, None));
@@ -2214,7 +2242,11 @@ pub fn infiltrate_city(
     for &at in order.iter().take(count) {
         let on_water = state.tiles.get(&at).is_some_and(|t| t.is_water_terrain())
             && crate::functions::get_structure_type_at(state, at) != Some(StructureType::Bridge);
-        let kind = if on_water { UnitType::Pirate } else { UnitType::Dagger };
+        let kind = if on_water {
+            UnitType::Pirate
+        } else {
+            UnitType::Dagger
+        };
         if let Ok(res) = summon_unit(state, kind, at, false, true) {
             undos.push(res.undo);
         }

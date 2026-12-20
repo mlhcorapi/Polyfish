@@ -573,10 +573,18 @@ pub fn get_city_production(state: &GameState, city: &CityState) -> i32 {
 /// Get total production for a list of cities: their own income plus the markets of their owner.
 pub fn get_total_production(state: &GameState, cities: &[CityState]) -> i32 {
     // Rules v123 (Polytopia-Bot plan 11, row D6): the owner's embassies pay it on their own.
-    let (markets, embassies) = cities
-        .first()
-        .map_or((0, 0), |c| (get_market_income(state, c.owner), get_embassy_income(state, c.owner)));
-    cities.iter().map(|c| get_city_production(state, c)).sum::<i32>() + markets + embassies
+    let (markets, embassies) = cities.first().map_or((0, 0), |c| {
+        (
+            get_market_income(state, c.owner),
+            get_embassy_income(state, c.owner),
+        )
+    });
+    cities
+        .iter()
+        .map(|c| get_city_production(state, c))
+        .sum::<i32>()
+        + markets
+        + embassies
 }
 
 /// Rules v123 (Polytopia-Bot plan 11, row B13): every Market on a tile `owner` owns pays its level in stars, on its own:
@@ -680,7 +688,10 @@ pub fn is_in_cool_down(state: &GameState, tribe_a: PlayerId, tribe_b: PlayerId) 
 /// in the cool-down after a broken peace (T3's `diplomacy::protected`). Peace alone, without the cool-down, still governs
 /// roads, ports, connections and hidden units ([`is_at_peace`]).
 pub fn is_protected(state: &GameState, owner: PlayerId, other: PlayerId) -> bool {
-    other > 0 && (owner == other || is_at_peace(state, owner, other) || is_in_cool_down(state, owner, other))
+    other > 0
+        && (owner == other
+            || is_at_peace(state, owner, other)
+            || is_in_cool_down(state, owner, other))
 }
 
 /// Rules v123 (Polytopia-Bot plan 11, rows D3 and D6): `a` and `b` are at war: not at peace, and one of them made a
@@ -720,7 +731,11 @@ pub fn embassy_pay(state: &GameState, builder: PlayerId, host: PlayerId) -> i32 
     if !has_embassy(state, builder, host) || is_at_war(state, builder, host) {
         return 0;
     }
-    if is_at_peace(state, builder, host) { 4 } else { 2 }
+    if is_at_peace(state, builder, host) {
+        4
+    } else {
+        2
+    }
 }
 
 /// Rules v123 (Polytopia-Bot plan 11, row D6): the builder's share of its embassies: each pays from its host's own
@@ -736,8 +751,9 @@ pub fn get_embassy_income(state: &GameState, builder: PlayerId) -> i32 {
         .map(|(&host, _)| host)
         .filter(|&host| {
             host != builder
-                && get_capital_city(state, host)
-                    .is_some_and(|c| !get_true_unit_at(state, c.idx).is_some_and(|u| u.owner != host))
+                && get_capital_city(state, host).is_some_and(|c| {
+                    !get_true_unit_at(state, c.idx).is_some_and(|u| u.owner != host)
+                })
         })
         .map(|host| embassy_pay(state, builder, host))
         .sum()
