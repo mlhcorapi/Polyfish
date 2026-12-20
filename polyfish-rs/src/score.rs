@@ -63,12 +63,10 @@ pub fn get_tile_score(state: &GameState, idx: i32) -> i32 {
 }
 
 /// A unit's contribution to its owner's score: 5 per star spent on it and on
-/// any passenger it carries. Converted units are worth nothing to their new
-/// owner. Anything that retypes a unit in place must settle the difference.
+/// any passenger it carries. Anything that retypes a unit in place must settle
+/// the difference. Rules v123 (Polytopia-Bot plan 11, row U8): a converted unit
+/// counts for its new owner like any other (T3); it used to count for nothing.
 pub fn get_unit_score(unit: &UnitState) -> i32 {
-    if unit.converted {
-        return 0;
-    }
     let cost = crate::settings::units::get_unit_setting(unit.unit_type).cost
         + unit
             .passenger_type

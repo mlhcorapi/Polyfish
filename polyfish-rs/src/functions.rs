@@ -317,18 +317,20 @@ pub fn has_effect(unit: &UnitState, effect: UnitEffect) -> bool {
     unit.effects.contains(&effect)
 }
 
+/// Check if a unit has a skill.
+///
+/// Rules v123 (Polytopia-Bot plan 11, rows U5 and U16): a boat never uses its passenger's skills (Dash, Escape,
+/// Persist, Heal Others, ...); only its own type counts, as in T3. Promotion is judged by the passenger instead
+/// (`is_promotable`, row U4).
 pub fn has_skill(unit: &UnitState, skill: SkillType) -> bool {
-    // Check base unit skills
-    if crate::settings::units::has_skill(unit.unit_type, skill) {
-        return true;
-    }
-    // Check passenger skills if any
-    if let Some(passenger) = unit.passenger_type {
-        if crate::settings::units::has_skill(passenger, skill) {
-            return true;
-        }
-    }
-    false
+    crate::settings::units::has_skill(unit.unit_type, skill)
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, row U4): a unit with 3 kills that is not yet a veteran can be promoted unless
+/// it is Static; a boat is judged by its passenger, so a Warrior on a boat can be promoted (T3's `promotable`).
+pub fn is_promotable(unit: &UnitState) -> bool {
+    let judged = unit.passenger_type.unwrap_or(unit.unit_type);
+    !unit.veteran && unit.kills >= 3 && !crate::settings::units::has_skill(judged, SkillType::Static)
 }
 
 /// Check if a unit is considered "Amphibious"
