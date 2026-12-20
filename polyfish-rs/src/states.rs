@@ -320,6 +320,10 @@ pub struct CityState {
     pub rewards: Vec<CityRewardType>,
     #[serde(default)]
     pub _territory: Vec<i32>,
+    /// Rules v123 (Polytopia-Bot plan 11, row C3): an infiltrated city riots: it produces nothing until the end of its
+    /// owner's next turn and cannot be infiltrated again meanwhile (T3's `cities.riot`). Not written while false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub riot: bool,
 }
 
 impl Default for CityState {
@@ -336,6 +340,7 @@ impl Default for CityState {
             owner: 0,
             rewards: Vec::new(),
             _territory: Vec::new(),
+            riot: false,
         }
     }
 }

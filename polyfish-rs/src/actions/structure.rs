@@ -561,6 +561,7 @@ pub fn capture_ruin(
                     owner: pov_id,
                     rewards: vec![CityRewardType::CityWall],
                     _territory: territory.clone(),
+                    riot: false,
                 };
                 let city_score = crate::score::get_city_transfer_score(&city);
                 if let Some(tribe) = state.tribes.get_mut(&pov_id) {
@@ -794,6 +795,7 @@ pub fn capture_ruin(
                 owner: pov_id,
                 rewards: vec![CityRewardType::CityWall], // Grant City Walls
                 _territory: territory.clone(),
+                riot: false,
             };
 
             // 3. Add to tribe

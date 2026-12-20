@@ -231,8 +231,12 @@ pub fn generate_reward_moves(state: &GameState, moves: &mut Vec<Box<dyn Move>>) 
             let mut required = (city.level - 1) as usize;
             let mut offset = 0;
 
-            // Luxidoor skips rewards for level 2 and 3 of their starting capital
-            if is_luxidoor && city.idx == tribe.starting_tile_coords.idx {
+            // Luxidoor skips rewards for level 2 and 3 of their starting capital. Rules v123 (Polytopia-Bot plan 11,
+            // row C5): once the city has been captured, its unchosen levels are written as `None` rewards, which count.
+            if is_luxidoor
+                && city.idx == tribe.starting_tile_coords.idx
+                && !city.rewards.contains(&CityRewardType::None)
+            {
                 required = required.saturating_sub(2);
                 offset = 2;
             }

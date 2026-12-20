@@ -1096,9 +1096,13 @@ fn generate_attack_moves(
 
     if crate::functions::has_skill(unit, SkillType::Infiltrate) {
         for target_idx in get_adjacent_indices(state, from_idx, 1) {
+            // Rules v123 (Polytopia-Bot plan 11, row C3): not a peace partner's city, and not a rioting one (T3's
+            // `military::attack_targets`).
+            let city = crate::functions::get_city_at(state, target_idx);
             if explored(target_idx)
                 && crate::functions::is_enemy_city(state, target_idx, unit.owner)
                 && !crate::functions::is_under_siege(state, target_idx)
+                && city.is_some_and(|c| !c.riot && !crate::functions::is_at_peace(state, unit.owner, c.owner))
             {
                 moves.push(Box::new(AttackMove::new(from_idx, target_idx)));
             }

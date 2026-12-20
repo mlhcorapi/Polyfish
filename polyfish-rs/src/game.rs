@@ -613,6 +613,24 @@ impl Game {
 
         undos.push(actions::process_end_turn_effects(state, active_pov));
 
+        // Rules v123 (Polytopia-Bot plan 11, row C3): the riot of an infiltrated city ends at the end of its owner's
+        // turn (T3's `core::end_turn`).
+        if let Some(tribe) = state.tribes.get_mut(&active_pov) {
+            let ended: Vec<i32> = tribe.cities.iter_mut().filter(|c| c.riot).map(|c| {
+                c.riot = false;
+                c.idx
+            }).collect();
+            if !ended.is_empty() {
+                undos.push(Box::new(move |s| {
+                    if let Some(t) = s.tribes.get_mut(&active_pov) {
+                        for c in t.cities.iter_mut().filter(|c| ended.contains(&c.idx)) {
+                            c.riot = true;
+                        }
+                    }
+                }));
+            }
+        }
+
         state.settings._last_player_turn_id = active_pov;
         state.settings.current_player_turn_id += 1;
 

@@ -490,8 +490,9 @@ pub fn get_defense_bonus(state: &GameState, unit: &UnitState) -> f32 {
 /// the city's income (it was a visible enemy only), and neither that nor negative progress touches the markets, which
 /// are no longer part of the city's income.
 pub fn get_city_production(state: &GameState, city: &CityState) -> i32 {
-    // Any other player's unit on the city stops its work (T3's `structures::income`; riots: Polyfish has none)
-    if get_true_unit_at(state, city.idx).is_some_and(|u| u.owner != city.owner) {
+    // Any other player's unit on the city stops its work (T3's `structures::income`), and so does a riot (rules v123,
+    // Polytopia-Bot plan 11, row C3)
+    if city.riot || get_true_unit_at(state, city.idx).is_some_and(|u| u.owner != city.owner) {
         return 0;
     }
 
@@ -739,33 +740,12 @@ pub fn get_capital_city(state: &GameState, player_id: PlayerId) -> Option<&CityS
     })
 }
 
-/// Get the "best" capital for a tribe.
-/// Priority: Original capital > Highest level city that is a capital.
+/// Get the "best" capital for a tribe: its own original capital while it holds it, else its city with the lowest
+/// tile index. Rules v123 (Polytopia-Bot plan 11, row C1): a captured capital stays its original owner's, so another
+/// player's capital is never this tribe's (T3's `structures::current_capital`, "get current capital coordinates").
 pub fn get_best_capital(state: &GameState, player_id: PlayerId) -> Option<&CityState> {
     let tribe = state.tribes.get(&player_id)?;
-
-    // 1. Try to find the original capital
-    if let Some(orig) = get_capital_city(state, player_id) {
-        return Some(orig);
-    }
-
-    // 2. Otherwise, the highest-level city that is currently a capital. Unreachable for
-    // engine-generated states: capture rewrites `capital_of` to the capturer, so every
-    // owned capital already matches step 1 (which therefore returns *a* capital, not
-    // necessarily the original). It only fires on loaded states if the mod/reader keeps
-    // the ORIGINAL owner's id in `capitalOf` — capture a capital with polyfish-mod
-    // attached and read that field; if it keeps the original id, step 1 is the bug.
-    tribe
-        .cities
-        .iter()
-        .filter(|c| {
-            state
-                .tiles
-                .get(&c.idx)
-                .map(|t| t.capital_of != 0)
-                .unwrap_or(false)
-        })
-        .max_by_key(|c| c.level)
+    get_capital_city(state, player_id).or_else(|| tribe.cities.iter().min_by_key(|c| c.idx))
 }
 
 /// Get the number of units in a city

@@ -321,10 +321,17 @@ pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback
 
             // Ownership of the city tile itself is transferred by the
             // `claim_territory` call below, so that its 20 points move with it.
-            if let Some(tile) = state.tiles.get_mut(&tile_idx) {
-                if tile.capital_of > 0 {
-                    tile.capital_of = pov_id;
-                }
+            // Rules v123 (Polytopia-Bot plan 11, row C1): a captured capital stays its original owner's capital
+            // (`capital_of` is kept), which decides income, connections and embassies after a recapture (T3's
+            // `capture::city`).
+
+            // Rules v123 (plan 11, row C5): the captor gets no reward the old owner never chose (a Luxidoor start's
+            // skipped levels 2 and 3 included). The game owes a reward only through a pending level-up, which a capture
+            // never adds, so unchosen levels are filled with `None`, as T3 writes them (kind 0).
+            let old_rewards = city.rewards.clone();
+            let owed = (city.level - 1).max(0) as usize;
+            if city.rewards.len() < owed {
+                city.rewards.resize(owed, crate::types::CityRewardType::None);
             }
 
             // What the city itself carries: level, population and parks. Its
@@ -395,14 +402,12 @@ pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback
                 // Restore tiles
                 if let Some(tile) = s.tiles.get_mut(&c_clone.idx) {
                     tile.owner = tile_owner;
-                    if old_capital_val > 0 {
-                        tile.capital_of = tile_owner;
-                    }
                 }
                 // Add back to old
                 let mut restored = c_clone.clone();
                 restored.owner = tile_owner;
                 restored.name = city_name_old;
+                restored.rewards = old_rewards;
 
                 let city_score = crate::score::get_city_transfer_score(&restored);
 
@@ -468,6 +473,7 @@ pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback
             owner: pov_id,
             rewards: Vec::new(),
             _territory: Vec::new(),
+            riot: false,
         };
 
         if let Some(tribe) = state.tribes.get_mut(&pov_id) {

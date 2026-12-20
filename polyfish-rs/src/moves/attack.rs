@@ -45,6 +45,28 @@ impl Move for AttackMove {
             (owner, idx)
         };
 
+        // Rules v123 (Polytopia-Bot plan 11, row C3): a Cloak or Dinghy attacking another player's city infiltrates it,
+        // whether or not a unit stands there (T3's `core::step` sends every Infiltrate attack to `infiltration`). The
+        // Moth (Cymanti) keeps its own path until the special tribes' phase.
+        {
+            let attacker = &state.tribes[&attacker_owner].units[attacker_idx];
+            let infiltrator = crate::functions::has_skill(attacker, crate::types::SkillType::Infiltrate)
+                && attacker.unit_type != crate::types::UnitType::Moth;
+            let city_owner = crate::functions::get_city_at(state, self.target_index).map(|c| c.owner);
+            if infiltrator && city_owner.is_some_and(|o| o != attacker_owner) {
+                let undo = crate::actions::units::infiltrate_city(
+                    state,
+                    attacker_owner,
+                    attacker_idx,
+                    self.target_index,
+                );
+                return Ok(MoveResult {
+                    undo,
+                    rewards: None,
+                });
+            }
+        }
+
         // Find defender (Unit or City for Infiltration)
         let (defender_owner, defender_idx) = {
             let tile = state
