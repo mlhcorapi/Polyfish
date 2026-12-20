@@ -12,23 +12,37 @@ use polyfish::functions::{get_adjacent_indices, get_star_exchange, is_resource_v
 use polyfish::game::Game;
 use polyfish::mapgen::{MapGenSettings, generate};
 use polyfish::research::{self, MatchConfig, Opponent};
-use polyfish::settings::technology::{get_researchable_techs, get_tech_cost, get_technology_setting as technology_setting};
+use polyfish::settings::technology::{
+    get_researchable_techs, get_tech_cost, get_technology_setting as technology_setting,
+};
 use polyfish::states::{TechnologyState, TribeState};
 use polyfish::types::{
     MapSize, MapType, ResourceType, StructureType, TechnologyType, TerrainType, TribeType,
 };
 
 fn fixture(tribes: [TribeType; 2]) -> Game {
-    research::new_match(MapSize::Tiny, tribes, 42, MatchConfig::new(Opponent::Expert, 2))
+    research::new_match(
+        MapSize::Tiny,
+        tribes,
+        42,
+        MatchConfig::new(Opponent::Expert, 2),
+    )
 }
 
 fn tech(t: TechnologyType) -> TechnologyState {
-    TechnologyState { tech_type: t, discovered: true, discovered_turn: 0 }
+    TechnologyState {
+        tech_type: t,
+        discovered: true,
+        discovered_turn: 0,
+    }
 }
 
 fn set_techs(game: &mut Game, player: i32, techs: &[TechnologyType]) {
     let tribe = game.state.tribes.get_mut(&player).unwrap();
-    tribe.tech_vanilla = std::iter::once(TechnologyType::Basic).chain(techs.iter().copied()).map(tech).collect();
+    tribe.tech_vanilla = std::iter::once(TechnologyType::Basic)
+        .chain(techs.iter().copied())
+        .map(tech)
+        .collect();
 }
 
 /// V1: game and fish are always visible; crop and metal with any tech of their branch; starfish from Sailing.
@@ -41,7 +55,11 @@ fn v1_resources_show_once_their_branch_is_open() {
         assert!(sees(&game, r), "{r:?} is visible with no technology");
     }
     // Control: the three gated resources stay hidden without their technologies.
-    for r in [ResourceType::Crop, ResourceType::Metal, ResourceType::Starfish] {
+    for r in [
+        ResourceType::Crop,
+        ResourceType::Metal,
+        ResourceType::Starfish,
+    ] {
         assert!(!sees(&game, r), "{r:?} is hidden with no technology");
     }
     for (t, r) in [
@@ -67,7 +85,12 @@ fn unmet_with_hidden_capital() -> (Game, i32) {
     let mut game = fixture([TribeType::Imperius, TribeType::Bardur]);
     game.state.tribes.get_mut(&2).unwrap().units.clear();
     let capital = game.state.tribes[&2].cities[0].idx;
-    game.state.tiles.get_mut(&capital).unwrap().explorers.remove(&1);
+    game.state
+        .tiles
+        .get_mut(&capital)
+        .unwrap()
+        .explorers
+        .remove(&1);
     game.state.tribes.get_mut(&1).unwrap().known_players.clear();
     (game, capital)
 }
@@ -80,7 +103,12 @@ fn v3_seeing_a_city_meets_its_tribe() {
     let _ = try_discover_other_tribes(&mut game.state);
     assert!(game.state.tribes[&1].known_players.is_empty());
 
-    game.state.tiles.get_mut(&capital).unwrap().explorers.insert(1);
+    game.state
+        .tiles
+        .get_mut(&capital)
+        .unwrap()
+        .explorers
+        .insert(1);
     let stars = game.state.tribes[&1].stars;
     let reward = get_star_exchange(&game.state, 2);
     let undo = try_discover_other_tribes(&mut game.state);
@@ -98,12 +126,26 @@ fn v4_meeting_player_one_in_a_two_player_game_pays_two_more() {
     for (score, base) in [(0, 1), (1, 3), (1000, 3), (1001, 5), (3500, 9), (9000, 11)] {
         game.state.tribes.get_mut(&1).unwrap().score = score;
         game.state.tribes.get_mut(&2).unwrap().score = score;
-        assert_eq!(get_star_exchange(&game.state, 1), base + 2, "player 1 at score {score}");
+        assert_eq!(
+            get_star_exchange(&game.state, 1),
+            base + 2,
+            "player 1 at score {score}"
+        );
         // Control: meeting player 2 pays the score rule only.
-        assert_eq!(get_star_exchange(&game.state, 2), base, "player 2 at score {score}");
+        assert_eq!(
+            get_star_exchange(&game.state, 2),
+            base,
+            "player 2 at score {score}"
+        );
     }
     // Control: with a third tribe the game is no longer a two-player game.
-    game.state.tribes.insert(3, TribeState { id: 3, ..Default::default() });
+    game.state.tribes.insert(
+        3,
+        TribeState {
+            id: 3,
+            ..Default::default()
+        },
+    );
     game.state.tribes.get_mut(&1).unwrap().score = 1500;
     assert_eq!(get_star_exchange(&game.state, 1), 5);
 }
@@ -115,7 +157,12 @@ fn v5_turn_start_explores_nothing() {
     let mut game = fixture([TribeType::Imperius, TribeType::Bardur]);
     let unit = game.state.tribes[&2].units[0].coords.idx;
     let near = get_adjacent_indices(&game.state, unit, 1)[0];
-    game.state.tiles.get_mut(&near).unwrap().explorers.remove(&2);
+    game.state
+        .tiles
+        .get_mut(&near)
+        .unwrap()
+        .explorers
+        .remove(&2);
     assert_eq!(game.state.settings.current_player_turn_id, 1);
     let score = game.state.tribes[&2].score;
     let _ = game.play(&Action::EndTurn).unwrap();
@@ -127,12 +174,22 @@ fn v5_turn_start_explores_nothing() {
     let json = serde_json::to_string(&game.state).unwrap();
     let loaded = Game::from_json(&json).unwrap();
     let explored = |g: &Game, p: i32| -> Vec<i32> {
-        let mut v: Vec<i32> = g.state.tiles.iter().filter(|(_, t)| t.explorers.contains(&p)).map(|(i, _)| *i).collect();
+        let mut v: Vec<i32> = g
+            .state
+            .tiles
+            .iter()
+            .filter(|(_, t)| t.explorers.contains(&p))
+            .map(|(i, _)| *i)
+            .collect();
         v.sort_unstable();
         v
     };
     for p in [1, 2] {
-        assert_eq!(explored(&loaded, p), explored(&game, p), "player {p}'s explored tiles after a load");
+        assert_eq!(
+            explored(&loaded, p),
+            explored(&game, p),
+            "player {p}'s explored tiles after a load"
+        );
     }
 
     // Control: a new game still gets its starting vision around each unit.
@@ -147,7 +204,10 @@ fn v5_turn_start_explores_nothing() {
     fresh.post_load();
     let unit = fresh.state.tribes[&2].units[0].coords.idx;
     for idx in get_adjacent_indices(&fresh.state, unit, 1) {
-        assert!(fresh.state.tiles[&idx].explorers.contains(&2), "tile {idx} next to the start unit");
+        assert!(
+            fresh.state.tiles[&idx].explorers.contains(&2),
+            "tile {idx} next to the start unit"
+        );
     }
 }
 
@@ -158,7 +218,12 @@ fn v7_diplomacy_shows_the_capitals_of_met_tribes() {
     let (mut game, capital) = unmet_with_hidden_capital();
     game.state.settings._are_you_sure = true;
     // Control 1: met, but no Diplomacy: nothing is explored.
-    game.state.tribes.get_mut(&1).unwrap().known_players.insert(2);
+    game.state
+        .tribes
+        .get_mut(&1)
+        .unwrap()
+        .known_players
+        .insert(2);
     let _ = capital_vision(&mut game.state);
     assert!(!game.state.tiles[&capital].explorers.contains(&1));
     // Control 2: Diplomacy, but not met.
@@ -167,7 +232,12 @@ fn v7_diplomacy_shows_the_capitals_of_met_tribes() {
     let _ = capital_vision(&mut game.state);
     assert!(!game.state.tiles[&capital].explorers.contains(&1));
     // Diplomacy and met: the capital is explored and scored like any explored tile.
-    game.state.tribes.get_mut(&1).unwrap().known_players.insert(2);
+    game.state
+        .tribes
+        .get_mut(&1)
+        .unwrap()
+        .known_players
+        .insert(2);
     let score = game.state.tribes[&1].score;
     let _ = capital_vision(&mut game.state);
     assert!(game.state.tiles[&capital].explorers.contains(&1));
@@ -177,9 +247,21 @@ fn v7_diplomacy_shows_the_capitals_of_met_tribes() {
     // The engine checks it when a turn starts: player 2, with Diplomacy, sees player 1's capital after player 1 ends.
     let mut game = fixture([TribeType::Imperius, TribeType::Bardur]);
     let capital = game.state.tribes[&1].cities[0].idx;
-    game.state.tiles.get_mut(&capital).unwrap().explorers.remove(&2);
-    game.state.tribes.get_mut(&2).unwrap().known_players.insert(1);
-    let mut control = Game { state: game.state.clone() };
+    game.state
+        .tiles
+        .get_mut(&capital)
+        .unwrap()
+        .explorers
+        .remove(&2);
+    game.state
+        .tribes
+        .get_mut(&2)
+        .unwrap()
+        .known_players
+        .insert(1);
+    let mut control = Game {
+        state: game.state.clone(),
+    };
     set_techs(&mut game, 2, &[TechnologyType::Diplomacy]);
     let _ = game.play(&Action::EndTurn).unwrap();
     assert!(game.state.tiles[&capital].explorers.contains(&2));
@@ -190,8 +272,14 @@ fn v7_diplomacy_shows_the_capitals_of_met_tribes() {
 /// T1: the Mountain Temple comes with Meditation, not Philosophy.
 #[test]
 fn t1_mountain_temple_comes_with_meditation() {
-    assert_eq!(technology_setting(TechnologyType::Meditation).unlocks_structure, Some(StructureType::MountainTemple));
-    assert_ne!(technology_setting(TechnologyType::Philosophy).unlocks_structure, Some(StructureType::MountainTemple));
+    assert_eq!(
+        technology_setting(TechnologyType::Meditation).unlocks_structure,
+        Some(StructureType::MountainTemple)
+    );
+    assert_ne!(
+        technology_setting(TechnologyType::Philosophy).unlocks_structure,
+        Some(StructureType::MountainTemple)
+    );
 
     let mut game = fixture([TribeType::Imperius, TribeType::Bardur]);
     let capital = game.state.tribes[&1].cities[0].idx;
@@ -207,12 +295,27 @@ fn t1_mountain_temple_comes_with_meditation() {
     game.state.tiles.get_mut(&target).unwrap().terrain_type = TerrainType::Mountain;
     game.state.resources.shift_remove(&target);
     game.state.tribes.get_mut(&1).unwrap().stars = 50;
-    let temple = Action::Build { target, structure: StructureType::MountainTemple };
+    let temple = Action::Build {
+        target,
+        structure: StructureType::MountainTemple,
+    };
     let legal = |g: &Game| g.legal_actions().contains(&temple);
-    set_techs(&mut game, 1, &[TechnologyType::Climbing, TechnologyType::Meditation]);
-    assert!(legal(&game), "Meditation unlocks the Mountain Temple at {:?}", Coords::from_index(target, size));
+    set_techs(
+        &mut game,
+        1,
+        &[TechnologyType::Climbing, TechnologyType::Meditation],
+    );
+    assert!(
+        legal(&game),
+        "Meditation unlocks the Mountain Temple at {:?}",
+        Coords::from_index(target, size)
+    );
     // Control: Philosophy without Meditation does not.
-    set_techs(&mut game, 1, &[TechnologyType::Climbing, TechnologyType::Philosophy]);
+    set_techs(
+        &mut game,
+        1,
+        &[TechnologyType::Climbing, TechnologyType::Philosophy],
+    );
     assert!(!legal(&game));
 }
 
@@ -220,12 +323,17 @@ fn t1_mountain_temple_comes_with_meditation() {
 #[test]
 fn t2_ruins_offer_only_the_tribe_s_own_tree() {
     let basic = |extra: &[TechnologyType]| -> Vec<TechnologyState> {
-        std::iter::once(TechnologyType::Basic).chain(extra.iter().copied()).map(tech).collect()
+        std::iter::once(TechnologyType::Basic)
+            .chain(extra.iter().copied())
+            .map(tech)
+            .collect()
     };
     let list = get_researchable_techs(&basic(&[TechnologyType::Fishing]), TribeType::Imperius);
     for t in &list {
         assert!(
-            technology_setting(*t).tribe_type.is_none_or(|owner| owner == TribeType::Imperius),
+            technology_setting(*t)
+                .tribe_type
+                .is_none_or(|owner| owner == TribeType::Imperius),
             "{t:?} belongs to another tribe"
         );
     }

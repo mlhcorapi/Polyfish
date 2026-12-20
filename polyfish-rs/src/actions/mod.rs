@@ -360,8 +360,12 @@ pub fn try_discover_other_tribes(state: &mut GameState) -> UndoCallback {
     // Rules v123 (Polytopia-Bot plan 11, row V3): a tribe is met once we see one of its units (not an invisible one)
     // or one of its cities on a tile we have explored. Before, only units counted. Tribes in id order, so meeting
     // several in one action gives the same history.
-    let explored =
-        |idx: i32| state.tiles.get(&idx).is_some_and(|t| t.explorers.contains(&pov_id));
+    let explored = |idx: i32| {
+        state
+            .tiles
+            .get(&idx)
+            .is_some_and(|t| t.explorers.contains(&pov_id))
+    };
     let mut seen: Vec<PlayerId> = state
         .tribes
         .values()

@@ -172,12 +172,20 @@ pub fn is_resource_visible_to_tribe(
     // unlockable. Fruit, game and fish always; crop and metal with any tech of their branch; starfish from Sailing.
     let has = |t: TechnologyType| has_technology(&tribe.tech_vanilla, t);
     match resource_type {
-        ResourceType::Fruit | ResourceType::Game | ResourceType::Fish | ResourceType::Spores | ResourceType::None => true,
+        ResourceType::Fruit
+        | ResourceType::Game
+        | ResourceType::Fish
+        | ResourceType::Spores
+        | ResourceType::None => true,
         ResourceType::Crop => {
-            has(TechnologyType::Organization) || has(TechnologyType::Farming) || has(TechnologyType::Construction)
+            has(TechnologyType::Organization)
+                || has(TechnologyType::Farming)
+                || has(TechnologyType::Construction)
         }
         ResourceType::Metal => {
-            has(TechnologyType::Climbing) || has(TechnologyType::Mining) || has(TechnologyType::Smithery)
+            has(TechnologyType::Climbing)
+                || has(TechnologyType::Mining)
+                || has(TechnologyType::Smithery)
         }
         ResourceType::Starfish => has(TechnologyType::Sailing) || has(TechnologyType::Navigation),
         // AquaCrop (Aquarion) - requires FreeDiving (special tribes: plan 11 phase 6)
