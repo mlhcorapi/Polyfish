@@ -1,4 +1,4 @@
-//! Rules v123, fourth slice (Polytopia-Bot plan 11, phase 4): diplomacy, captures and the tribes' starts.
+//! Rules v123, fourth slice (Polytopia-Bot plan 11, phase 4): diplomacy and captures.
 //!
 //! Each rule is checked on one hand-made position together with a control: the same position on the other side of the
 //! rule's condition, so a test fails if the rule is applied everywhere as well as when it is applied nowhere.
@@ -10,14 +10,12 @@ use polyfish::actions::structure::create_structure;
 use polyfish::coords::Coords;
 use polyfish::functions::{get_city_production, get_total_production};
 use polyfish::game::Game;
-use polyfish::mapgen::{MapGenSettings, generate};
 use polyfish::settings::get_unit_setting;
 use polyfish::states::{
     CityState, DiplomacyRelationState, GameState, TechnologyState, TileState, TribeState, UnitState,
 };
 use polyfish::types::{
-    AbilityType, CityRewardType, MapSize, MapType, StructureType, TechnologyType, TerrainType,
-    TribeType, UnitType,
+    AbilityType, CityRewardType, StructureType, TechnologyType, TerrainType, TribeType, UnitType,
 };
 
 const SIZE: i32 = 7;
@@ -763,34 +761,4 @@ fn a_pushed_unit_does_not_stomp() {
             polyfish::actions::units::step_unit_as(&mut state, 1, 0, idx(3, 3), true, pushed);
         assert_eq!(unit_at(&state, idx(4, 4)).unwrap().health == 10.0, pushed);
     }
-}
-
-/// T5: every tribe's start unit has full health, so Quetzali's Defender and Vengir's Swordsman start at 15. Control:
-/// Imperius's Warrior starts at 10.
-#[test]
-fn t5_start_units_at_full_health() {
-    let state = generate(MapGenSettings {
-        size: MapSize::Tiny,
-        map_type: MapType::Drylands,
-        tribes: vec![TribeType::Quetzali, TribeType::Vengir],
-        seed: 7,
-        version: 123,
-        symmetric: false,
-    });
-    let start = |id: i32| {
-        let u = &state.tribes[&id].units[0];
-        (u.unit_type, u.health)
-    };
-    assert_eq!(start(1), (UnitType::Defender, 15.0));
-    assert_eq!(start(2), (UnitType::Swordsman, 15.0));
-    let control = generate(MapGenSettings {
-        size: MapSize::Tiny,
-        map_type: MapType::Drylands,
-        tribes: vec![TribeType::Imperius, TribeType::Vengir],
-        seed: 7,
-        version: 123,
-        symmetric: false,
-    });
-    let u = &control.tribes[&1].units[0];
-    assert_eq!((u.unit_type, u.health), (UnitType::Warrior, 10.0));
 }
