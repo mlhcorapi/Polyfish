@@ -600,8 +600,9 @@ pub fn step_unit(
         }
     }
 
-    // Stomp: Deal damage to adjacent enemies (Plus formation) after moving
-    if has_skill(old_type, SkillType::Stomp) {
+    // Stomp: Deal damage to adjacent enemies (Plus formation) after moving. Rules v123 (Polytopia-Bot plan 11, phase
+    // 4, found by the rules gate): not after a push, which skips the arrival abilities (T3's `relocate_as`).
+    if !involuntary && has_skill(old_type, SkillType::Stomp) {
         undos.push(stomp_area(
             state,
             unit_owner,
@@ -743,7 +744,7 @@ pub fn step_unit(
     // Rules v123 (Polytopia-Bot plan 11, row U14): a unit that embarks as a boat with Stomp (a Giant becoming a
     // Juggernaut) stomps where it embarked (T3's `relocate_one`).
     let new_type = state.tribes[&unit_owner].units[unit_idx].unit_type;
-    if is_port && has_skill(new_type, SkillType::Stomp) && !has_skill(old_type, SkillType::Stomp) {
+    if !involuntary && is_port && has_skill(new_type, SkillType::Stomp) && !has_skill(old_type, SkillType::Stomp) {
         undos.push(stomp_area(state, unit_owner, unit_idx, to_tile_idx, false));
     }
 
