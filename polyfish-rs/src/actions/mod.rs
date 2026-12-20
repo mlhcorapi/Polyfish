@@ -633,12 +633,9 @@ pub fn process_start_turn_effects(state: &mut GameState, player_id: PlayerId) ->
                 if let Some(tile) = state.tiles.get(idx) {
                     if tile.owner == player_id {
                         let age = state.settings.turn - structure.founded;
-                        // Level 1: Age 0-2 (or <3)
-                        // Level 2: Age 3-5 (or >=3)
-                        // Level 3: Age 6-8 (or >=6)
-                        // Level 4: Age 9-11 (or >=9)
-                        // Level 5: Age 12+ (or >=12)
-                        let mut expected_level = 1 + (age / 3);
+                        // Rules v123 (Polytopia-Bot plan 11, row B12): one level every 2 turns (it was 3):
+                        // level 1 at age 0-1, 2 at 2-3, 3 at 4-5, 4 at 6-7, 5 from age 8.
+                        let mut expected_level = 1 + age.div_euclid(2);
                         if expected_level > 5 {
                             expected_level = 5;
                         } else if expected_level < 1 {
