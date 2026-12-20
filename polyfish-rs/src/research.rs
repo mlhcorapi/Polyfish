@@ -20,7 +20,7 @@ use crate::types::{
 mod naval;
 
 pub const PRESET_VERSION: u16 = 1;
-pub const RULES_VERSION: i32 = 115;
+pub const RULES_VERSION: i32 = 123;
 pub const DEFAULT_MAX_TURNS: i32 = 50;
 pub const EXPERT_BUDGET: usize = 256;
 pub const RHEA_HORIZON: usize = 20;
@@ -312,8 +312,16 @@ pub fn observation(game: &Game, pov: PlayerId) -> Game {
                 unit.parent_unit_idx = None;
                 unit.child_unit_idx = None;
             }
+            // Rules v123 (Polytopia-Bot plan 11, rows D3 and D6): the other player's relation to the viewer is public
+            // (its embassy with the viewer, its peace, its cool-down, its hostile actions against the viewer), and the
+            // viewer's income depends on it; its relations to third players are not (T3's `public.rs`).
+            let mut relations = crate::states::DeferredMap::default();
+            if let Some(relation) = tribe.relations.get(&pov) {
+                relations.insert(pov, relation.clone());
+            }
             *tribe = TribeState {
                 id,
+                relations,
                 tribe_type: tribe.tribe_type,
                 killed_turn: tribe.killed_turn,
                 resigned_turn: tribe.resigned_turn,

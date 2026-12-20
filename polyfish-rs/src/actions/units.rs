@@ -302,14 +302,19 @@ fn stomp_area(
 
     let mut stomp_targets = Vec::new();
 
-    // 1. Identification Phase
+    // 1. Identification Phase. Rules v123 (Polytopia-Bot plan 11, row D5): a player in the cool-down after a broken
+    // peace is spared too, as a peace partner is (T3's `area_damage`).
     for adj_idx in adjacent_tiles {
         if let Some(adj_enemy) = crate::functions::get_true_enemy_at(state, adj_idx, unit_owner)
+            && !crate::functions::is_protected(state, unit_owner, adj_enemy.owner)
         {
             let adj_owner = adj_enemy.owner;
             stomp_targets.push((adj_owner, adj_idx));
         }
     }
+
+    // Rules v123 (Polytopia-Bot plan 11, row D3): each player whose unit takes damage suffers a hostile action.
+    let mut hit_seats = std::collections::BTreeSet::new();
 
     // 2. Application Phase
     for (adj_owner, adj_tile_idx) in stomp_targets {
@@ -367,6 +372,9 @@ fn stomp_area(
             if state.settings._are_you_sure && stomp_damage > 0.0 {
                 undos.push(crate::memory::note_attacked(state, adj_owner, adj_tile_idx));
             }
+            if stomp_damage > 0.0 {
+                hit_seats.insert(adj_owner);
+            }
 
             if stomp_damage > 0.0 {
                 if let Some(tribe) = state.tribes.get_mut(&adj_owner) {
@@ -416,6 +424,9 @@ fn stomp_area(
                 }
             }
         }
+    }
+    for seat in hit_seats {
+        undos.push(crate::actions::diplomacy::hostile(state, seat));
     }
     crate::actions::chain_undos(undos)
 }
@@ -1146,6 +1157,7 @@ pub fn attack_unit(
         .is_some_and(|u| u.effects.contains(&UnitEffect::Invisible));
     let mut pacifist_reset =
         atk_skills.contains(&SkillType::Freeze) || (def_damage > 0.0 && !defender_hidden);
+    let mut splash_hit_seats = std::collections::BTreeSet::new();
 
     // Fog memory: defender remembers being hit here (real moves only).
     if state.settings._are_you_sure && def_damage > 0.0 {
@@ -1202,6 +1214,7 @@ pub fn attack_unit(
             // Find enemy at this tile
             if let Some(adj_enemy) =
                 crate::functions::get_true_enemy_at(state, adj_idx, attacker_owner)
+                    .filter(|u| !crate::functions::is_protected(state, attacker_owner, u.owner))
             {
                 // Calculate individual splash damage (50% of potential attack damage on THIS unit)
                 let adj_res = calculate_combat(
@@ -1235,6 +1248,9 @@ pub fn attack_unit(
                     // Fog memory: splashed unit remembers being hit here.
                     if state.settings._are_you_sure && individual_splash_damage > 0.0 {
                         undos.push(crate::memory::note_attacked(state, adj_owner, adj_idx));
+                    }
+                    if individual_splash_damage > 0.0 {
+                        splash_hit_seats.insert(adj_owner);
                     }
 
                     // Apply Damage
@@ -1309,6 +1325,11 @@ pub fn attack_unit(
                 }
             }));
         }
+    }
+    // Rules v123 (Polytopia-Bot plan 11, rows D3 and D5): splash spares players in a cool-down, as peace partners, and is
+    // a hostile action against each player whose unit it damages (T3's `area_damage`).
+    for seat in splash_hit_seats {
+        undos.push(crate::actions::diplomacy::hostile(state, seat));
     }
 
     // Check if defender died (must re-find because indices shift if splash damage removed OTHER units of the same tribe!)
@@ -1625,7 +1646,7 @@ pub fn attack_unit(
 
 /// Rules v123 (Polytopia-Bot plan 11, row U6): whether a Persist unit that has just killed has another target from
 /// its tile. When its range is within its sight (1, or 2 for a Scout), every other player's unit in range counts,
-/// hidden or on an unexplored tile, except a peace partner's; otherwise only the units it could attack (T3's
+/// hidden or on an unexplored tile, except a protected player's (row D5); otherwise only the units it could attack (T3's
 /// `military::attack`, the game's attack options with hidden units included).
 fn persist_has_target(state: &GameState, unit: &UnitState) -> bool {
     let range = get_unit_setting(unit.unit_type).range;
@@ -1640,7 +1661,8 @@ fn persist_has_target(state: &GameState, unit: &UnitState) -> bool {
             let Some(other) = tile._unit_owner_id.filter(|&o| o != 0 && o != owner) else {
                 return false;
             };
-            if is_at_peace(state, owner, other) {
+            // Rules v123 (Polytopia-Bot plan 11, row D5): a player in the cool-down after a broken peace is no target.
+            if crate::functions::is_protected(state, owner, other) {
                 return false;
             }
             range <= sight

@@ -631,6 +631,10 @@ impl Game {
             }
         }
 
+        // Rules v123 (Polytopia-Bot plan 11, row D4): the cool-downs of the player ending its turn end (T3's
+        // `core::end_turn`).
+        undos.push(actions::diplomacy::end_turn(state, active_pov));
+
         state.settings._last_player_turn_id = active_pov;
         state.settings.current_player_turn_id += 1;
 
@@ -685,6 +689,21 @@ impl Game {
         // Rules v123 (Polytopia-Bot plan 11, row V5): nothing is explored at the start of a turn. Tiles are explored
         // when units move, are trained or upgraded, when borders grow and by the other actions that explore; the
         // game-start exploration in `from_json` stays.
+
+        // Rules v123 (Polytopia-Bot plan 11, rows D1 and D4): diplomacy's turn start (offers from players gone are
+        // dropped, cool-downs end on their clocks), then each waiting peace offer meets its sender (T3's `core::end_turn`,
+        // the game's "check diplomacy").
+        undos.push(actions::diplomacy::start_turn(state, new_pov));
+        let senders: Vec<PlayerId> = actions::diplomacy::others_in_turn_order(state, new_pov)
+            .into_iter()
+            .filter(|q| {
+                state.tribes[&new_pov].relations.get(q).is_some_and(|r| r.has_offered_peace)
+                    && actions::diplomacy::is_alive(state, *q)
+            })
+            .collect();
+        for sender in senders {
+            undos.push(actions::meet_tribe(state, new_pov, sender));
+        }
 
         // Process start turn effects
         undos.push(actions::process_start_turn_effects(state, new_pov));

@@ -1,13 +1,27 @@
 //! Diplomacy move implementation (Break Peace, Peace Response, Establish Embassy)
+//!
+//! Rules v123 (Polytopia-Bot plan 11, rows D1 to D5; T3's `diplomacy.rs`): an embassy is a relation, not a building,
+//! and has no destroy action; peace offers and their answers exist behind the game setting `peace_offers` (off by
+//! default); breaking peace starts a cool-down, disbands the breaker's units in the other's territory and exhausts its
+//! other units.
 
-use crate::actions::{
-    UndoCallback, chain_undos, require_stars, spend_stars, structure::create_structure,
-    structure::destroy_structure,
+use crate::actions::diplomacy::{
+    embassy_cost, is_alive, others_in_turn_order, pending_peace_sender, update_relation,
 };
+use crate::actions::{UndoCallback, chain_undos, require_stars, spend_stars};
 use crate::moves::{Move, MoveResult};
 use crate::states::GameState;
 use crate::states::PlayerId;
-use crate::types::{AbilityType, MoveType, StructureType};
+use crate::types::{AbilityType, MoveType, TechnologyType, UnitEffect};
+
+/// Both players' connections after their relation changed (T3: the update routes and update city connections actions
+/// queued by breaking peace or accepting it).
+fn update_both_connections(state: &mut GameState, a: PlayerId, b: PlayerId) -> UndoCallback {
+    chain_undos(vec![
+        crate::actions::connection::update_capital_connections(state, a),
+        crate::actions::connection::update_capital_connections(state, b),
+    ])
+}
 
 // --- Break Peace ---
 
@@ -35,43 +49,52 @@ impl Move for BreakPeaceMove {
     ) -> Result<MoveResult, String> {
         let pov_id = state.settings.current_player_turn_id;
         let target_id = self.opponent_id;
-
+        let turn = state.settings.turn;
         let mut undos = Vec::new();
 
-        // Break peace for both
-        if let Some(tribe) = state.tribes.get_mut(&pov_id) {
-            if let Some(relation) = tribe.relations.get_mut(&target_id) {
-                let old_state = relation.state;
-                relation.state = 0; // Neutral/War
+        // Rules v123 (Polytopia-Bot plan 11, row D4; T3's break peace action): both relations leave peace for the
+        // cool-down, which records the breaker and the turn.
+        for (a, b) in [(pov_id, target_id), (target_id, pov_id)] {
+            undos.push(update_relation(state, a, b, true, |r| {
+                r.state = 0;
+                r.truce_breaker = pov_id;
+                r.last_peace_broken_turn = turn;
+            }));
+        }
+
+        // The breaker's units in the other player's territory are disbanded: no refund, no spores, counted as casualties.
+        let doomed: Vec<usize> = state.tribes.get(&pov_id).map_or_else(Vec::new, |t| {
+            let mut doomed: Vec<(i32, usize)> = t
+                .units
+                .iter()
+                .enumerate()
+                .filter(|(_, u)| state.tiles.get(&u.coords.idx).is_some_and(|tile| tile.owner == target_id))
+                .map(|(i, u)| (u.coords.idx, i))
+                .collect();
+            doomed.sort_unstable();
+            doomed.into_iter().map(|(_, i)| i).collect()
+        });
+        let mut by_index = doomed;
+        by_index.sort_unstable_by(|a, b| b.cmp(a));
+        for unit_idx in by_index {
+            let poisoned = state.tribes.get_mut(&pov_id).is_some_and(|t| t.units[unit_idx].effects.remove(&UnitEffect::Poison));
+            if poisoned {
                 undos.push(Box::new(move |s: &mut GameState| {
-                    if let Some(t) = s.tribes.get_mut(&pov_id) {
-                        if let Some(r) = t.relations.get_mut(&target_id) {
-                            r.state = old_state;
-                        }
+                    if let Some(u) = s.tribes.get_mut(&pov_id).and_then(|t| t.units.get_mut(unit_idx)) {
+                        u.effects.insert(UnitEffect::Poison);
                     }
                 }) as UndoCallback);
             }
+            undos.push(crate::actions::units::remove_unit_counted(state, pov_id, unit_idx, None, None, true));
         }
 
-        if let Some(tribe) = state.tribes.get_mut(&target_id) {
-            if let Some(relation) = tribe.relations.get_mut(&pov_id) {
-                let old_state = relation.state;
-                relation.state = 0;
-                undos.push(Box::new(move |s: &mut GameState| {
-                    if let Some(t) = s.tribes.get_mut(&target_id) {
-                        if let Some(r) = t.relations.get_mut(&pov_id) {
-                            r.state = old_state;
-                        }
-                    }
-                }) as UndoCallback);
-            }
+        // Every other unit of the breaker is done for the turn; the turn itself goes on.
+        let count = state.tribes.get(&pov_id).map_or(0, |t| t.units.len());
+        for unit_idx in 0..count {
+            undos.push(crate::actions::end_unit_turn(state, pov_id, unit_idx));
         }
 
-        // KNOWN GAP (v115): breaking a peace treaty should end the breaker's turn
-        // immediately. `Move::execute` only gets `&mut GameState`, so the handover has to
-        // come from `Game::play_move`, which today special-cases only `MoveType::EndTurn`.
-        // Harmless for now: the move is unrepeatable (state 0 stops regeneration) and
-        // PeaceTreatyMove generation is disabled, so no sign/break loop is reachable.
+        undos.push(update_both_connections(state, pov_id, target_id));
         Ok(MoveResult {
             undo: chain_undos(undos),
             rewards: None,
@@ -104,9 +127,11 @@ impl Move for BreakPeaceMove {
 pub fn generate_break_peace_moves(state: &GameState, moves: &mut Vec<Box<dyn Move>>) {
     let pov_id = state.settings.current_player_turn_id;
     if let Some(tribe) = state.tribes.get(&pov_id) {
-        for (&other_id, relation) in &tribe.relations {
-            if relation.state == 1 {
-                // At peace
+        for other_id in others_in_turn_order(state, pov_id) {
+            if tribe.known_players.contains(&other_id)
+                && is_alive(state, other_id)
+                && crate::functions::is_at_peace(state, pov_id, other_id)
+            {
                 moves.push(Box::new(BreakPeaceMove::new(other_id)));
             }
         }
@@ -146,52 +171,21 @@ impl Move for PeaceRequestResponse {
         let accepted = self.accepted == 1;
         let mut undos = Vec::new();
 
+        // Rules v123 (Polytopia-Bot plan 11, row D2; T3's peace request response action): accepting makes peace both
+        // ways, which ends a cool-down; either answer clears the offer.
+        undos.push(update_relation(state, pov_id, opp_id, true, |r| {
+            if accepted {
+                r.state = 1;
+                r.truce_breaker = 0;
+            }
+            r.has_offered_peace = false;
+        }));
         if accepted {
-            // Set BOTH tribes to peace
-            if let Some(tribe) = state.tribes.get_mut(&pov_id) {
-                if let Some(relation) = tribe.relations.get_mut(&opp_id) {
-                    let old_state = relation.state;
-                    relation.state = 1; // Peace
-                    let old_offered = relation.has_offered_peace;
-                    relation.has_offered_peace = false; // Clear flag
-                    undos.push(Box::new(move |s: &mut GameState| {
-                        if let Some(t) = s.tribes.get_mut(&pov_id) {
-                            if let Some(r) = t.relations.get_mut(&opp_id) {
-                                r.state = old_state;
-                                r.has_offered_peace = old_offered;
-                            }
-                        }
-                    }) as UndoCallback);
-                }
-            }
-            if let Some(tribe) = state.tribes.get_mut(&opp_id) {
-                if let Some(relation) = tribe.relations.get_mut(&pov_id) {
-                    let old_state = relation.state;
-                    relation.state = 1;
-                    undos.push(Box::new(move |s: &mut GameState| {
-                        if let Some(t) = s.tribes.get_mut(&opp_id) {
-                            if let Some(r) = t.relations.get_mut(&pov_id) {
-                                r.state = old_state;
-                            }
-                        }
-                    }) as UndoCallback);
-                }
-            }
-        } else {
-            // Rejected: just clear the flag for the current player's relation to the opponent
-            if let Some(tribe) = state.tribes.get_mut(&pov_id) {
-                if let Some(relation) = tribe.relations.get_mut(&opp_id) {
-                    let old_offered = relation.has_offered_peace;
-                    relation.has_offered_peace = false;
-                    undos.push(Box::new(move |s: &mut GameState| {
-                        if let Some(t) = s.tribes.get_mut(&pov_id) {
-                            if let Some(r) = t.relations.get_mut(&opp_id) {
-                                r.has_offered_peace = old_offered;
-                            }
-                        }
-                    }) as UndoCallback);
-                }
-            }
+            undos.push(update_relation(state, opp_id, pov_id, true, |r| {
+                r.state = 1;
+                r.truce_breaker = 0;
+            }));
+            undos.push(update_both_connections(state, pov_id, opp_id));
         }
 
         Ok(MoveResult {
@@ -267,35 +261,39 @@ impl Move for EstablishEmbassyMove {
     ) -> Result<MoveResult, String> {
         let pov_id = state.settings.current_player_turn_id;
         let opp_id = self.opponent_id;
-        require_stars(state, 5, "establish embassy")?;
+        // Rules v123 (Polytopia-Bot plan 11, row D3; T3's establish embassy command): 4 stars plus 2 per embassy the
+        // builder already has; the embassy is a relation, and the host's capital stays a plain city.
+        let cost = embassy_cost(state, pov_id);
+        require_stars(state, cost, "establish embassy")?;
 
         let mut undos = Vec::new();
+        undos.push(spend_stars(state, cost));
+        undos.push(update_relation(state, pov_id, opp_id, true, |r| r.embassy_level = 1));
 
-        // 1. Spend 5 stars
-        undos.push(spend_stars(state, 5));
-
-        // 2. Create Embassy structure at target
-        undos.push(create_structure(
-            state,
-            self.target_index,
-            StructureType::Embassy,
-            1,
-        ));
-
-        // 3. Update relations
-        if let Some(tribe) = state.tribes.get_mut(&pov_id) {
-            if let Some(relation) = tribe.relations.get_mut(&opp_id) {
-                let old_val = relation.embassy_level;
-                relation.embassy_level = 1;
-                undos.push(Box::new(move |s: &mut GameState| {
-                    if let Some(t) = s.tribes.get_mut(&pov_id) {
-                        if let Some(r) = t.relations.get_mut(&opp_id) {
-                            r.embassy_level = old_val;
-                        }
-                    }
-                }) as UndoCallback);
-            }
+        // The host meets the builder (star exchange included); a host with Diplomacy meeting it now explores the
+        // builder's capital.
+        let new_meet = state
+            .tribes
+            .get(&opp_id)
+            .is_some_and(|t| !t.known_players.contains(&pov_id));
+        undos.push(crate::actions::meet_tribe(state, opp_id, pov_id));
+        let host_has_diplomacy = state.tribes.get(&opp_id).is_some_and(|t| {
+            crate::settings::technology::has_technology(&t.tech_vanilla, TechnologyType::Diplomacy)
+        });
+        if new_meet && host_has_diplomacy {
+            let capital: Vec<i32> = state
+                .tiles
+                .iter()
+                .filter(|(_, t)| t.capital_of == pov_id)
+                .map(|(&i, _)| i)
+                .collect();
+            undos.push(crate::actions::discovery::explore_for(state, opp_id, capital));
         }
+
+        // The builder explores the host's capital and the tiles around it.
+        let mut around = crate::functions::get_adjacent_indices(state, self.target_index, 1);
+        around.push(self.target_index);
+        undos.push(crate::actions::discovery::explore_for(state, pov_id, around));
 
         Ok(MoveResult {
             undo: chain_undos(undos),
@@ -364,29 +362,13 @@ impl Move for PeaceTreatyMove {
     ) -> Result<MoveResult, String> {
         let pov_id = state.settings.current_player_turn_id;
         let opp_id = self.opponent_id;
-        let mut undos = Vec::new();
 
-        // SIGN PEACE TREATY is an offer.
-        // It should NOT set relation.state = 1 immediately.
-        // It only sets has_offered_peace = true for the OPPONENT.
-        // The opponent then sees PeaceRequestResponse moves in their turn.
-
-        if let Some(tribe) = state.tribes.get_mut(&opp_id) {
-            if let Some(relation) = tribe.relations.get_mut(&pov_id) {
-                let old_offered = relation.has_offered_peace;
-                relation.has_offered_peace = true;
-                undos.push(Box::new(move |s: &mut GameState| {
-                    if let Some(t) = s.tribes.get_mut(&opp_id) {
-                        if let Some(r) = t.relations.get_mut(&pov_id) {
-                            r.has_offered_peace = old_offered;
-                        }
-                    }
-                }) as UndoCallback);
-            }
-        }
+        // SIGN PEACE TREATY is an offer: the other player answers it at the start of its turn
+        // (Rules v123, Polytopia-Bot plan 11, row D1; T3's peace treaty action).
+        let undo = update_relation(state, opp_id, pov_id, true, |r| r.has_offered_peace = true);
 
         Ok(MoveResult {
-            undo: chain_undos(undos),
+            undo,
             rewards: None,
         })
     }
@@ -447,28 +429,14 @@ impl Move for DestroyEmbassyMove {
         state: &mut GameState,
         _: crate::moves::MoveExecution,
     ) -> Result<MoveResult, String> {
+        // Rules v123 (Polytopia-Bot plan 11, row D3): never generated (an embassy ends only through a hostile action or
+        // the loss of the capital); kept so that the action identity still decodes. It ends the relation alone.
         let pov_id = state.settings.current_player_turn_id;
         let opp_id = self.opponent_id;
-        let mut undos = Vec::new();
-
-        undos.push(destroy_structure(state, self.target_index));
-
-        if let Some(tribe) = state.tribes.get_mut(&pov_id) {
-            if let Some(relation) = tribe.relations.get_mut(&opp_id) {
-                let old_val = relation.embassy_level;
-                relation.embassy_level = 0;
-                undos.push(Box::new(move |s: &mut GameState| {
-                    if let Some(t) = s.tribes.get_mut(&pov_id) {
-                        if let Some(r) = t.relations.get_mut(&opp_id) {
-                            r.embassy_level = old_val;
-                        }
-                    }
-                }) as UndoCallback);
-            }
-        }
+        let undo = update_relation(state, pov_id, opp_id, false, |r| r.embassy_level = 0);
 
         Ok(MoveResult {
-            undo: chain_undos(undos),
+            undo,
             rewards: None,
         })
     }
@@ -504,6 +472,10 @@ impl Move for DestroyEmbassyMove {
     }
 }
 
+/// Rules v123 (Polytopia-Bot plan 11, rows D1 to D4; T3's `diplomacy::legal`): towards each player the mover has met
+/// and who is still in the game, in turn order: break peace while at peace; an embassy with Diplomacy, none there yet,
+/// the other holding its own capital and stars for the cost; with the setting `peace_offers`, a peace offer with Strategy
+/// while not at peace and no offer is waiting either way. A waiting offer is answered first (`generate_peace_answers`).
 pub fn generate_diplomacy_moves(state: &GameState, moves: &mut Vec<Box<dyn Move>>) {
     let pov_id = state.settings.current_player_turn_id;
     let tribe = match state.tribes.get(&pov_id) {
@@ -511,67 +483,50 @@ pub fn generate_diplomacy_moves(state: &GameState, moves: &mut Vec<Box<dyn Move>
         None => return,
     };
 
-    let has_diplomacy = crate::settings::technology::has_technology(
-        &tribe.tech_vanilla,
-        crate::types::TechnologyType::Diplomacy,
-    );
+    let has_tech = |tech| crate::settings::technology::has_technology(&tribe.tech_vanilla, tech);
+    let has_diplomacy = has_tech(TechnologyType::Diplomacy);
+    let may_offer = state.settings.peace_offers && has_tech(TechnologyType::Strategy);
+    let cost = embassy_cost(state, pov_id);
 
-    for (&other_id, relation) in &tribe.relations {
-        if other_id == pov_id {
+    for other_id in others_in_turn_order(state, pov_id) {
+        if !tribe.known_players.contains(&other_id) || !is_alive(state, other_id) {
             continue;
         }
-
-        // Response to pending requests - DISABLED to prevent loops
-        /*
-        if relation.has_offered_peace {
-            moves.push(Box::new(PeaceRequestResponse::new(other_id, 1)));
-            moves.push(Box::new(PeaceRequestResponse::new(other_id, 0)));
-        }
-        */
-
-        if relation.state == 1 {
+        let relation = tribe.relations.get(&other_id);
+        let at_peace = relation.is_some_and(|r| r.state == 1);
+        if at_peace {
             moves.push(Box::new(BreakPeaceMove::new(other_id)));
-        } else if has_diplomacy {
-            if relation.embassy_level == 0 && tribe.stars >= 5 {
-                if let Some(other_capital) = crate::functions::get_capital_city(state, other_id) {
-                    moves.push(Box::new(EstablishEmbassyMove::new(
-                        other_capital.idx,
-                        other_id,
-                    )));
-                }
+        }
+        if has_diplomacy && !relation.is_some_and(|r| r.embassy_level > 0) && tribe.stars >= cost {
+            if let Some(other_capital) = crate::functions::get_capital_city(state, other_id) {
+                moves.push(Box::new(EstablishEmbassyMove::new(other_capital.idx, other_id)));
             }
-
-            // Only offer if NOT already at peace and NOT already offered
-            // We need to check if WE have offered peace to THEM
-            /*
-            let i_offered = state
+        }
+        if may_offer && !at_peace {
+            let offered_to_us = relation.is_some_and(|r| r.has_offered_peace);
+            let offered_by_us = state
                 .tribes
                 .get(&other_id)
-                .map(|t| {
-                    t.relations
-                        .get(&pov_id)
-                        .map(|r| r.has_offered_peace)
-                        .unwrap_or(false)
-                })
-                .unwrap_or(false);
-            */
-
-            /* DISABLED to prevent loops
-            if relation.state == 0 && !i_offered {
-                if let Some(cap) = crate::functions::get_capital_city(state, pov_id) {
-                    moves.push(Box::new(PeaceTreatyMove::new(cap.idx, other_id)));
-                }
-            }
-            */
-        }
-
-        if relation.embassy_level > 0 {
-            if let Some(other_capital) = crate::functions::get_capital_city(state, other_id) {
-                moves.push(Box::new(DestroyEmbassyMove::new(
-                    other_capital.idx,
-                    other_id,
-                )));
+                .and_then(|t| t.relations.get(&pov_id))
+                .is_some_and(|r| r.has_offered_peace);
+            if !offered_to_us && !offered_by_us {
+                let own_capital = crate::functions::get_best_capital(state, pov_id).map_or(0, |c| c.idx);
+                moves.push(Box::new(PeaceTreatyMove::new(own_capital, other_id)));
             }
         }
     }
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, row D2; T3's `masks`): while a peace offer waits for the mover, answering it is
+/// all the mover may do (besides resigning): decline, or accept if the setting `peace_offers` is on. Returns whether
+/// an offer was waiting.
+pub fn generate_peace_answers(state: &GameState, moves: &mut Vec<Box<dyn Move>>) -> bool {
+    let Some(sender) = pending_peace_sender(state) else {
+        return false;
+    };
+    moves.push(Box::new(PeaceRequestResponse::new(sender, 0)));
+    if state.settings.peace_offers {
+        moves.push(Box::new(PeaceRequestResponse::new(sender, 1)));
+    }
+    true
 }

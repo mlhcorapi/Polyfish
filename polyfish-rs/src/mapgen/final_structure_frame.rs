@@ -20,5 +20,8 @@ pub(super) fn starting_unit(tribe: TribeType, owner: PlayerId, coords: Coords) -
     unit.coords = coords;
     unit.prev_coords = coords;
     unit.home_coords = Some(coords);
+    // Rules v123 (Polytopia-Bot plan 11, row T5): the start unit has its full health, so Quetzali's Defender and
+    // Vengir's Swordsman start at 15 (T3's `tribes::start`); every other start unit has 10 either way.
+    unit.health = crate::functions::get_unit_max_health(&unit);
     unit
 }
