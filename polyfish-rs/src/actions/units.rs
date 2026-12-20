@@ -434,6 +434,20 @@ pub fn step_unit(
     to_tile_idx: i32,
     involuntary: bool,
 ) -> UndoCallback {
+    step_unit_as(state, unit_owner, unit_idx, to_tile_idx, involuntary, false)
+}
+
+/// [`step_unit`], with `pushed` set for a push. Rules v123 (Polytopia-Bot plan 11, phase 4, found by the rules gate): a
+/// pushed unit does not stomp, since a push skips the arrival abilities (T3's `relocate_as`); a unit advancing after a
+/// kill still stomps, and so does a Giant pushed onto a Port, which embarks as a Juggernaut (row U14).
+pub fn step_unit_as(
+    state: &mut GameState,
+    unit_owner: PlayerId,
+    unit_idx: usize,
+    to_tile_idx: i32,
+    involuntary: bool,
+    pushed: bool,
+) -> UndoCallback {
     let map_size = state.settings.size;
 
     // Get current unit state and compute path
@@ -602,7 +616,7 @@ pub fn step_unit(
 
     // Stomp: Deal damage to adjacent enemies (Plus formation) after moving. Rules v123 (Polytopia-Bot plan 11, phase
     // 4, found by the rules gate): not after a push, which skips the arrival abilities (T3's `relocate_as`).
-    if !involuntary && has_skill(old_type, SkillType::Stomp) {
+    if !pushed && has_skill(old_type, SkillType::Stomp) {
         undos.push(stomp_area(
             state,
             unit_owner,
@@ -742,9 +756,9 @@ pub fn step_unit(
     }
 
     // Rules v123 (Polytopia-Bot plan 11, row U14): a unit that embarks as a boat with Stomp (a Giant becoming a
-    // Juggernaut) stomps where it embarked (T3's `relocate_one`).
+    // Juggernaut) stomps where it embarked (T3's `relocate_one`), after a push too (found by the rules gate).
     let new_type = state.tribes[&unit_owner].units[unit_idx].unit_type;
-    if !involuntary && is_port && has_skill(new_type, SkillType::Stomp) && !has_skill(old_type, SkillType::Stomp) {
+    if is_port && has_skill(new_type, SkillType::Stomp) && !has_skill(old_type, SkillType::Stomp) {
         undos.push(stomp_area(state, unit_owner, unit_idx, to_tile_idx, false));
     }
 
@@ -1787,7 +1801,7 @@ pub fn push_unit(state: &mut GameState, tile_idx: i32) -> Result<crate::moves::M
         }
 
         // Push is a forced step
-        let undo = step_unit(state, unit_owner, unit_idx, dest_idx, true);
+        let undo = step_unit_as(state, unit_owner, unit_idx, dest_idx, true, true);
         undo_push = undo;
     } else {
         // If no valid position, unit dies (is squashed)
