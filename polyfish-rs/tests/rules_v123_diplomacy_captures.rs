@@ -656,6 +656,97 @@ fn m4_no_stop_on_a_cool_down_partners_city() {
     }
 }
 
+/// D5 (found by the rules gate with peace offers on): a peace partner's Port lets a land unit embark as its own does.
+/// Controls: without peace, or without Fishing, the Port is closed.
+#[test]
+fn d5_a_peace_partners_port_serves() {
+    for (at_peace, fishing) in [(true, true), (false, true), (true, false)] {
+        let mut state = board();
+        if at_peace {
+            peace(&mut state);
+        }
+        if fishing {
+            give(&mut state, 1, &[TechnologyType::Fishing]);
+        }
+        let port = idx(4, 4);
+        state.tiles.get_mut(&port).unwrap().terrain_type = TerrainType::Water;
+        let _ = create_structure(&mut state, port, StructureType::Port, 1);
+        unit(&mut state, 1, idx(3, 3), UnitType::Warrior);
+        let embark = step(idx(3, 3), port);
+        let offered = legal(&state).contains(&embark);
+        assert_eq!(
+            offered,
+            at_peace && fishing,
+            "peace {at_peace}, Fishing {fishing}"
+        );
+        if offered {
+            let mut game = game(state);
+            let _undo = game.play(&embark).unwrap();
+            let boat = unit_at(&game.state, port).unwrap();
+            assert_eq!(
+                (boat.unit_type, boat.passenger_type),
+                (UnitType::Raft, Some(UnitType::Warrior))
+            );
+        }
+    }
+}
+
+/// D5 (found by the rules gate with peace offers on): a peace partner's territory heals as the unit's own, by Recover
+/// (4) and by resting through the turn (4). Control: without peace it heals as foreign land (2).
+#[test]
+fn d5_a_peace_partners_land_heals() {
+    for at_peace in [true, false] {
+        let mut state = board();
+        if at_peace {
+            peace(&mut state);
+        }
+        unit(&mut state, 1, idx(4, 4), UnitType::Warrior).health = 4.0;
+        unit(&mut state, 1, idx(4, 5), UnitType::Warrior).health = 4.0;
+        let healed = if at_peace { 8.0 } else { 6.0 };
+        let recover = Action::Ability {
+            source: Some(idx(4, 4)),
+            target: None,
+            ability: AbilityType::Recover,
+        };
+        let mut game = game(state);
+        let _undo = game.play(&recover).unwrap();
+        assert_eq!(
+            unit_at(&game.state, idx(4, 4)).unwrap().health,
+            healed,
+            "Recover"
+        );
+        let _end = game.play(&Action::EndTurn).unwrap();
+        assert_eq!(
+            unit_at(&game.state, idx(4, 5)).unwrap().health,
+            healed,
+            "resting"
+        );
+    }
+}
+
+/// Found by the rules gate with peace offers on: a boat whose kill lands its passenger (the advance disembarks it) is
+/// done for the turn, even a Rider, which has Escape (T3's `military::attack`). Control: the same Rider attacking from
+/// land keeps its Escape move.
+#[test]
+fn an_advance_that_lands_a_passenger_ends_the_turn() {
+    for boat in [true, false] {
+        let mut state = board();
+        let (from, target) = (idx(3, 2), idx(3, 3));
+        if boat {
+            state.tiles.get_mut(&from).unwrap().terrain_type = TerrainType::Water;
+            unit(&mut state, 1, from, UnitType::Rammership).passenger_type = Some(UnitType::Rider);
+        } else {
+            unit(&mut state, 1, from, UnitType::Rider);
+        }
+        unit(&mut state, 2, target, UnitType::Warrior).health = 1.0;
+        let mut game = game(state);
+        let _undo = game.play(&attack(from, target)).unwrap();
+        let rider = unit_at(&game.state, target).expect("the attacker advanced");
+        assert_eq!(rider.unit_type, UnitType::Rider);
+        assert_eq!((rider.moved, rider.attacked), (boat, true), "boat {boat}");
+    }
+}
+
 /// Found by the rules gate: a pushed unit does not stomp; the same unit arriving by its own move does.
 #[test]
 fn a_pushed_unit_does_not_stomp() {

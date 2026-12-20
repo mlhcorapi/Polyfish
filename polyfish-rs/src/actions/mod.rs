@@ -945,9 +945,8 @@ pub fn process_end_turn_effects(state: &mut GameState, _player_id: PlayerId) -> 
             .collect();
 
         for (unit_idx, tile_idx) in idle_units {
-            let in_territory =
-                crate::functions::is_in_own_territory(state, tile_idx, active_player);
-            let amount = if in_territory { 4.0 } else { 2.0 };
+            // Rules v123 (Polytopia-Bot plan 11, row D5): a peace partner's territory heals as the unit's own.
+            let amount = crate::functions::recover_amount(state, tile_idx, active_player);
             undos.push(crate::actions::units::heal_unit(
                 state,
                 active_player,

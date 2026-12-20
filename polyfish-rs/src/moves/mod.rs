@@ -757,7 +757,9 @@ fn path_step_cost(state: &GameState, unit: &UnitState, aquatic: bool, fly: bool,
         return 1000;
     };
     let creep = settings.skills.contains(&SkillType::Creep);
-    let own_port = get_structure_type_at(state, to) == Some(StructureType::Port) && tile.owner == unit.owner;
+    // Rules v123 (Polytopia-Bot plan 11, row D5): a peace partner's Port serves as the mover's own.
+    let own_port = get_structure_type_at(state, to) == Some(StructureType::Port)
+        && crate::functions::port_serves(state, tile.owner, unit.owner);
     if !aquatic && !fly && own_port {
         return 1000;
     }
@@ -966,8 +968,9 @@ fn is_terminal(
     }
 
     // Embark (Land unit to Port)
+    // Rules v123 (Polytopia-Bot plan 11, row D5): a peace partner's Port serves as the mover's own.
     let is_port = get_structure_type_at(state, tile_idx) == Some(StructureType::Port)
-        && tile.owner == unit.owner;
+        && crate::functions::port_serves(state, tile.owner, unit.owner);
 
     // "Most land units moving into a Port... unable to perform actions... applied to land units"
     // Exceptions: Water, Amphibious, Flying.
@@ -1201,7 +1204,8 @@ fn is_steppable(
             // Pass
         } else if let Some(structure) = get_structure_at(state, idx) {
             if structure.structure_type == StructureType::Port {
-                return tile.owner == unit.owner;
+                // Rules v123 (Polytopia-Bot plan 11, row D5): a peace partner's Port serves as the mover's own.
+                return crate::functions::port_serves(state, tile.owner, unit.owner);
             }
         }
     }

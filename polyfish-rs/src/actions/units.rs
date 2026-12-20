@@ -685,7 +685,10 @@ pub fn step_unit_as(
         .unwrap_or(0);
     let struct_at_dest = get_structure_type_at(state, to_tile_idx);
     let destination = &state.tiles[&to_tile_idx];
-    let is_port = struct_at_dest == Some(StructureType::Port) && destination.owner == unit_owner;
+    // Rules v123 (Polytopia-Bot plan 11, row D5): a land unit embarks on a peace partner's Port as on its own (a push or
+    // an advance after a kill only reaches the mover's own Port: `is_steppable_for_push`, `can_advance_onto`).
+    let is_port = struct_at_dest == Some(StructureType::Port)
+        && crate::functions::port_serves(state, destination.owner, unit_owner);
     let passenger = old_passenger.or(match old_type {
         UnitType::Juggernaut => Some(UnitType::Giant),
         UnitType::Dinghy => Some(UnitType::Cloak),
@@ -961,6 +964,8 @@ pub fn attack_unit(
     defender_idx: Option<usize>,
 ) -> UndoCallback {
     let mut undos: Vec<UndoCallback> = Vec::new();
+    // Whether the attacker advanced onto the dead defender's tile.
+    let mut advanced = false;
 
     // Get attacker stats
     let (atk_atk, atk_health, atk_max_health, atk_skills, atk_type, atk_coords) = {
@@ -1471,6 +1476,7 @@ pub fn attack_unit(
                     def_coords,
                     true,
                 ));
+                advanced = true;
             }
         }
     } else {
@@ -1624,6 +1630,15 @@ pub fn attack_unit(
                 unit.moved = false;
             } else {
                 unit.moved = true;
+            }
+
+            // Rules v123 (Polytopia-Bot plan 11, phase 4, found by the rules gate with peace offers on): an advance that
+            // embarked or disembarked the attacker (its type changed), or took a Skate unit off the ice, ends its turn:
+            // the game's embark or disembark action runs after the attack's own marks (T3's `military::attack`).
+            let skated_off = advanced && has_skill(atk_type, SkillType::Skate) && !on_ice;
+            if advanced && (unit.unit_type != atk_type || skated_off) {
+                unit.moved = true;
+                unit.attacked = true;
             }
 
             undos.push(Box::new(move |s| {

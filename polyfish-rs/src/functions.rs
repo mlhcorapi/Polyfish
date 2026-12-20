@@ -673,6 +673,36 @@ pub fn is_at_peace(state: &GameState, tribe_a: PlayerId, tribe_b: PlayerId) -> b
     false
 }
 
+/// The health `owner`'s unit on tile `idx` recovers (Recover, or resting through a turn): 4 in its own territory or,
+/// rules v123 (Polytopia-Bot plan 11, row D5, found by the rules gate with peace offers on), a peace partner's, else 2
+/// (T3's `core::recover` and the end of turn's "get heal amount").
+pub fn recover_amount(state: &GameState, idx: i32, owner: PlayerId) -> f32 {
+    let territory_owner = state.tiles.get(&idx).map_or(0, |t| t.owner);
+    let friendly = territory_owner == owner
+        || (territory_owner > 0 && is_at_peace(state, owner, territory_owner));
+    if friendly { 4.0 } else { 2.0 }
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, row D5, found by the rules gate with peace offers on): a Port on a tile owned by
+/// `tile_owner` lets `unit_owner`'s land units embark there: its own, or a peace partner's when `unit_owner` can embark
+/// (Fishing; never Cymanti), as T3's `kernels::movement_flags` (`MV_OWN_PORT`). Pushes and advances after a kill still
+/// need the mover's own Port (T3's `push_step` and battle results).
+pub fn port_serves(state: &GameState, tile_owner: PlayerId, unit_owner: PlayerId) -> bool {
+    if tile_owner == unit_owner {
+        return true;
+    }
+    if tile_owner <= 0 || !is_at_peace(state, unit_owner, tile_owner) {
+        return false;
+    }
+    state.tribes.get(&unit_owner).is_some_and(|tribe| {
+        let fishing = crate::settings::technology::resolve_tech_for_tribe(
+            TechnologyType::Fishing,
+            tribe.tribe_type,
+        );
+        tribe.tribe_type != TribeType::Cymanti && has_technology(&tribe.tech_vanilla, fishing)
+    })
+}
+
 /// Rules v123 (Polytopia-Bot plan 11, row D4): `tribe_a`'s relation to `tribe_b` is in the cool-down after a broken
 /// peace (T3's `truce_breaker`).
 pub fn is_in_cool_down(state: &GameState, tribe_a: PlayerId, tribe_b: PlayerId) -> bool {
