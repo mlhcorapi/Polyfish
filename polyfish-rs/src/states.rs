@@ -1,3 +1,4 @@
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-20 (Polytopia-Bot plan 13): `GameState::_stamp`.
 //! Game state structures translated from TypeScript
 
 use crate::coords::Coords;
@@ -645,6 +646,10 @@ pub struct GameState {
     pub _history: Vec<serde_json::Value>,
     #[serde(default)]
     pub initial_seed: i64,
+    /// Added in the mlhcorapi/Polyfish fork (Polytopia-Bot plan 13): the state's content name for this process, never
+    /// serialized; `Debug` prints the same text for every stamp. See `game::kept`.
+    #[serde(skip)]
+    pub _stamp: crate::game::StateStamp,
 }
 
 impl Default for GameState {
@@ -663,6 +668,7 @@ impl Default for GameState {
             _messages: Vec::new(),
             _history: Vec::new(),
             initial_seed: 0,
+            _stamp: crate::game::StateStamp::fresh(),
         }
     }
 }
