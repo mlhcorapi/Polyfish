@@ -120,7 +120,8 @@ fn check_placement(
     let seed = board.settings.seed;
     let width = board.settings.size;
     let min_neutral = match profile {
-        MapgenProfile::Legacy | MapgenProfile::DrylandsEdge => 3,
+        // Polytopia-Bot change (plan 14): the game's maps keep the spacing of 3.
+        MapgenProfile::Legacy | MapgenProfile::DrylandsEdge | MapgenProfile::Game => 3,
         MapgenProfile::DrylandsSpacing | MapgenProfile::DenseDrylands => 2,
     };
     let eligible: Vec<_> = (0..width * width)
@@ -128,7 +129,10 @@ fn check_placement(
             let (x, y) = (tile % width, tile / width);
             let edge = x.min(y).min(width - 1 - x).min(width - 1 - y);
             let edge_legal = match profile {
-                MapgenProfile::DrylandsEdge | MapgenProfile::DenseDrylands => edge >= 1,
+                // Polytopia-Bot change (plan 14): the game's maps use the edge of 1.
+                MapgenProfile::DrylandsEdge
+                | MapgenProfile::DenseDrylands
+                | MapgenProfile::Game => edge >= 1,
                 MapgenProfile::Legacy | MapgenProfile::DrylandsSpacing => edge >= 2 && edge != 3,
             };
             edge_legal
