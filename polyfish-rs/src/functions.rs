@@ -481,9 +481,15 @@ pub fn get_defense_bonus(state: &GameState, unit: &UnitState) -> f32 {
 }
 
 /// Get city production (stars per turn)
+/// A city's own income per turn: its production, the capital's star and the special tribes' buildings, less one per
+/// point of negative progress, down to 0. Markets are paid apart ([`get_market_income`]).
+///
+/// Rules v123 (Polytopia-Bot plan 11, rows E1, E2 and B13): any other player's unit on the city, a hidden one too, stops
+/// the city's income (it was a visible enemy only), and neither that nor negative progress touches the markets, which
+/// are no longer part of the city's income.
 pub fn get_city_production(state: &GameState, city: &CityState) -> i32 {
-    // If city is on riot or the tile is occupied by an enemy then production is nullified
-    if is_under_siege(state, city.idx) {
+    // Any other player's unit on the city stops its work (T3's `structures::income`; riots: Polyfish has none)
+    if get_true_unit_at(state, city.idx).is_some_and(|u| u.owner != city.owner) {
         return 0;
     }
 
@@ -511,17 +517,6 @@ pub fn get_city_production(state: &GameState, city: &CityState) -> i32 {
                             if n_tile.effects.contains(&TileEffect::Algae)
                                 && n_tile.owner == city.owner
                             {
-                                prod += setting.reward_stars;
-                            }
-                        }
-                    }
-                }
-                StructureType::Market => {
-                    // +X star for each adjacent "production" building (Windmill, Sawmill, Forge)
-                    let adj = crate::functions::get_adjacent_indices(state, idx, 1);
-                    for n_idx in adj {
-                        if let Some(n_struct) = crate::functions::get_structure_at(state, n_idx) {
-                            if setting.adjacent_types.contains(&n_struct.structure_type) {
                                 prod += setting.reward_stars;
                             }
                         }
@@ -564,9 +559,83 @@ pub fn get_city_production(state: &GameState, city: &CityState) -> i32 {
     prod
 }
 
-/// Get total production for a list of cities
+/// Get total production for a list of cities: their own income plus the markets of their owner.
 pub fn get_total_production(state: &GameState, cities: &[CityState]) -> i32 {
-    cities.iter().map(|c| get_city_production(state, c)).sum()
+    let markets = cities
+        .first()
+        .map_or(0, |c| get_market_income(state, c.owner));
+    cities.iter().map(|c| get_city_production(state, c)).sum::<i32>() + markets
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, row B13): every Market on a tile `owner` owns pays its level in stars, on its own:
+/// a siege or negative progress in its city does not stop it (T3's `structures::income`). Before, each Market added
+/// 1 star per neighbouring Sawmill, Windmill or Forge of any owner, whatever its level, to its city's income.
+pub fn get_market_income(state: &GameState, owner: PlayerId) -> i32 {
+    let stars = crate::settings::structures::get_structure_setting(StructureType::Market).reward_stars;
+    state
+        .structures
+        .iter()
+        .filter(|(idx, structure)| {
+            structure
+                .as_ref()
+                .is_some_and(|s| s.structure_type == StructureType::Market)
+                && state.tiles.get(idx).is_some_and(|t| t.owner == owner)
+        })
+        .map(|(&idx, _)| market_level(state, idx, |i| structure_level_at(state, i)) * stars)
+        .sum()
+}
+
+/// The stored level of the structure on `idx` (0 without one).
+fn structure_level_at(state: &GameState, idx: i32) -> i32 {
+    get_structure_at(state, idx).map_or(0, |s| s.level)
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, row B13): a Market's level, given the levels of the structures around it: the sum,
+/// over the neighbours of the same owner that hold a Sawmill, Windmill or Forge, of that neighbour's level (at least
+/// 1), at most 8 (T3's `structures::market_level`).
+pub fn market_level(state: &GameState, idx: i32, level: impl Fn(i32) -> i32) -> i32 {
+    const MARKET_MAX_LEVEL: i32 = 8;
+    let owner = state.tiles.get(&idx).map_or(0, |t| t.owner);
+    if owner <= 0 {
+        return 0;
+    }
+    let feeders = &crate::settings::structures::get_structure_setting(StructureType::Market).adjacent_types;
+    let sum: i32 = get_adjacent_indices(state, idx, 1)
+        .into_iter()
+        .filter(|&j| {
+            state.tiles.get(&j).is_some_and(|t| t.owner == owner)
+                && get_structure_at(state, j).is_some_and(|s| feeders.contains(&s.structure_type))
+        })
+        .map(|j| level(j).max(1))
+        .sum();
+    sum.min(MARKET_MAX_LEVEL)
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, rows B13 and B14): the level of a Windmill, Sawmill or Forge on `idx` is the
+/// number of its neighbours of the same owner holding the structure it needs (Farm, Lumber Hut, Mine); T3's
+/// `structures::production_levels`. Returns `None` for any other structure.
+pub fn production_level(state: &GameState, idx: i32) -> Option<i32> {
+    let structure = get_structure_at(state, idx)?;
+    if structure.structure_type == StructureType::Market {
+        return None;
+    }
+    let needs = &crate::settings::structures::get_structure_setting(structure.structure_type).adjacent_types;
+    if needs.is_empty() {
+        return None;
+    }
+    let owner = state.tiles.get(&idx).map_or(0, |t| t.owner);
+    if owner <= 0 {
+        return Some(0);
+    }
+    Some(
+        get_adjacent_indices(state, idx, 1)
+            .into_iter()
+            .filter(|&j| {
+                state.tiles.get(&j).is_some_and(|t| t.owner == owner)
+                    && get_structure_at(state, j).is_some_and(|s| needs.contains(&s.structure_type))
+            })
+            .count() as i32,
+    )
 }
 
 /// Get total tribe SPT (stars per turn)
@@ -859,12 +928,8 @@ pub fn calculate_detailed_tribe_score(state: &GameState, player_id: PlayerId) ->
         }
     }
 
-    // Except for Luxidoor, which already starts with a level 3 city (capital)
-    // lvl 1: 2 pop
-    // lvl 2: 3 pop
-    if state.tribes.get(&player_id).unwrap().tribe_type == TribeType::Luxidoor {
-        score -= 5 * 5;
-    }
+    // Rules v123 (plan 11, row E8): a city's score counts its progress, not its population, so Luxidoor's level-3
+    // starting capital (population 5, progress 0) needs no correction any more (it was −25 here).
 
     // 5 per revealed tile (explored by our explorers)
     let explored_count = state

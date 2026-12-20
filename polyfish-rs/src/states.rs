@@ -391,6 +391,11 @@ pub struct TribeState {
     pub username: StateName,
     #[serde(default)]
     pub built_unique_improvements: UniqueImprovements,
+    /// Rules v123 (Polytopia-Bot plan 11, row B9): monuments whose task this tribe has met at some point; a task once
+    /// met stays met (`settings::tasks::remember_monuments`). Left out of a save while empty, so older saves and
+    /// replays read and write unchanged.
+    #[serde(default, skip_serializing_if = "UniqueImprovements::is_empty")]
+    pub earned_monuments: UniqueImprovements,
     #[serde(default)]
     pub known_players: PlayerIdSet,
     #[serde(default)]
@@ -447,6 +452,7 @@ impl Default for TribeState {
             id: 0,
             username: StateName::default(),
             built_unique_improvements: UniqueImprovements::default(),
+            earned_monuments: UniqueImprovements::default(),
             known_players: PlayerIdSet::default(),
             bot: false,
             score: 0,

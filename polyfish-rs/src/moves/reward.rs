@@ -126,6 +126,20 @@ impl Move for RewardMove {
                             let adj = get_adjacent_indices(state, target, 2);
                             undos.push(claim_territory(state, &adj, target, false));
                             undos.push(discover_tiles(state, p_id, None, Some(adj)));
+                            // Rules v123 (Polytopia-Bot plan 11, row E5): the new border can cut the other players'
+                            // connections; the grower's own follow from its exploration (`Game::play_generated`).
+                            let mut others: Vec<i32> = state
+                                .tribes
+                                .keys()
+                                .copied()
+                                .filter(|&q| q != p_id)
+                                .collect();
+                            others.sort_unstable();
+                            for q in others {
+                                undos.push(crate::actions::connection::update_capital_connections(
+                                    state, q,
+                                ));
+                            }
                             undos.push(Box::new(move |s: &mut GameState| {
                                 if let Some(t) = s.tribes.get_mut(&p_id) {
                                     if let Some(c) = t.cities.get_mut(c_idx) {

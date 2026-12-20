@@ -67,10 +67,13 @@ mod tests {
         // Now destroy the Farm (-2 pop)
         let undo_destroy = destroy_structure(&mut state, 13);
 
+        // Rules v123 (Polytopia-Bot plan 11, row E3, the owner's correction): a city that loses population keeps its
+        // level; its progress goes negative and it loses 1 income per population below its last level-up.
         let city_after = &state.tribes.get(&1).unwrap().cities[0];
-        assert_eq!(city_after.level, 1, "City level drops back to 1 when progress goes negative");
+        assert_eq!(city_after.level, 2, "City keeps level 2 when progress goes negative");
         assert_eq!(city_after.population, 0, "Total population is 0 (2 - 2 = 0)");
-        assert_eq!(city_after.progress, 0, "Progress returns to 0 after leveling down from level 2");
+        assert_eq!(city_after.progress, -2, "Progress goes 2 below the level-up");
+        assert_eq!(get_city_production(&state, city_after), 0, "Income: 1 production and the capital's 1, less 2 for the 2 population below");
 
         // Verify undo restores the level 2 city
         undo_destroy(&mut state);

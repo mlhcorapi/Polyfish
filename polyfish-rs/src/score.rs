@@ -7,13 +7,30 @@ pub const CITY_POPULATION_SCORE: i32 = 5;
 pub const CITY_TERRITORY_SCORE: i32 = 20;
 
 pub const CITY_PARK_SCORE: i32 = 250;
+/// Rules v123 (plan 11, row E3): the extra cost of each point of progress below zero (game version 115 and later).
+pub const CITY_NEGATIVE_PROGRESS_SCORE: i32 = 100;
 pub const TEMPLE_LEVEL_SCORE: i32 = 100;
 pub const UNIT_COST_SCORE: i32 = 5;
 
+/// Rules v123 (Polytopia-Bot plan 11, rows E3 and E8): a city scores 50 × (level + 1) + 5 × progress, plus 250 per
+/// Park; while its progress is below zero (it has lost population since its last level-up) each missing point costs
+/// 100 more, and the city's score is never below 0 (T3's `economy::city_score`). A level-up from level L therefore
+/// scores 50 − 5 × (L + 1) on top of the 5 per population; before, a city scored 100 + 50 × (level − 1) + 5 ×
+/// population, so a level-up scored 5 × (L + 1) more.
 pub fn get_city_score(city: &CityState) -> i32 {
-    CITY_BASE_SCORE
-        + (city.level - 1) * CITY_LEVEL_UP_SCORE
-        + city.population * CITY_POPULATION_SCORE
+    let parks = city
+        .rewards
+        .iter()
+        .filter(|r| **r == CityRewardType::Park)
+        .count() as i32;
+    let score = CITY_POPULATION_SCORE * city.progress
+        + CITY_LEVEL_UP_SCORE * (city.level + 1)
+        + CITY_PARK_SCORE * parks;
+    if city.progress < 0 {
+        (score + CITY_NEGATIVE_PROGRESS_SCORE * city.progress).max(0)
+    } else {
+        score
+    }
 }
 
 /// Score a structure contributes to the owner of the city holding its tile:
@@ -29,16 +46,11 @@ pub fn get_structure_score(structure: &StructureState) -> i32 {
     }
 }
 
-/// The score a city carries with it: the city itself plus its parks. Territory
+/// The score a city carries with it: the city itself, its parks included ([`get_city_score`]). Territory
 /// and the structures standing on it are scored by tile ownership instead, so
 /// they move with `claim_territory` rather than with the city (#40).
 pub fn get_city_transfer_score(city: &CityState) -> i32 {
-    let parks = city
-        .rewards
-        .iter()
-        .filter(|r| **r == CityRewardType::Park)
-        .count() as i32;
-    get_city_score(city) + parks * CITY_PARK_SCORE
+    get_city_score(city)
 }
 
 /// Territory value of one tile to its owner: the tile itself plus any

@@ -36,19 +36,14 @@ impl Move for ConvertMove {
 
         match crate::actions::units::convert_unit(state, self.src_index, self.target_index) {
             Ok(undo) => {
-                let old_attacked_this_turn = state
-                    .tribes
-                    .get(&owner)
-                    .map(|t| t.attacked_this_turn)
-                    .unwrap_or(false);
+                // Rules v123 (Polytopia-Bot plan 11, row E7): a conversion deals no damage, so it does not reset the
+                // Pacifist task.
                 if let Some(tribe) = state.tribes.get_mut(&owner) {
-                    tribe.attacked_this_turn = true;
                     tribe.conversions += 1; // Track for Converter task
                 }
                 Ok(MoveResult {
                     undo: Box::new(move |s| {
                         if let Some(t) = s.tribes.get_mut(&owner) {
-                            t.attacked_this_turn = old_attacked_this_turn;
                             t.conversions -= 1;
                         }
                         undo(s);

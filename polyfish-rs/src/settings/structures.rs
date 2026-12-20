@@ -111,12 +111,8 @@ fn build_structure_setting(struct_type: StructureType) -> StructureSetting {
             cost: Some(3), // THIS IS ARGUABLY VERY UH.. IDK BACKWARDS INCOMPATIBLE
             // LEAVING IT AT 2 FOR NOW, UNTIL DYNAMICALLY SET WITH VERSION COMPATIBILITY
             // CHANGED TO 3 FOR TRAINING
-            terrain_types: terrains![
-                TerrainType::Field,
-                TerrainType::Forest,
-                TerrainType::Wetland,
-                TerrainType::Mangrove
-            ],
+            // Rules v123 (Polytopia-Bot plan 11, row B2): Field and Forest only (Wetland and Mangrove dropped).
+            terrain_types: terrains![TerrainType::Field, TerrainType::Forest],
             ..Default::default()
         },
         StructureType::Bridge => StructureSetting {
@@ -278,7 +274,8 @@ fn build_structure_setting(struct_type: StructureType) -> StructureSetting {
         | StructureType::ChurchOfConverts => StructureSetting {
             reward_pop: 3,
             reward_score: 400,
-            terrain_types: terrains![TerrainType::Field, TerrainType::Forest, TerrainType::Water],
+            // Rules v123 (Polytopia-Bot plan 11, row B7): Field, Water and Ice (Forest out, Ice in).
+            terrain_types: terrains![TerrainType::Field, TerrainType::Water, TerrainType::Ice],
             ..Default::default()
         },
     }
