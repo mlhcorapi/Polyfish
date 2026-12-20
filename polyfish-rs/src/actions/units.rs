@@ -1056,6 +1056,17 @@ pub fn attack_unit(
     // Apply damage to defender
     let def_damage = result.attack_damage;
 
+    // Rules v123 (Polytopia-Bot plan 11, row E7): an attack resets the attacker's Pacifist task only when it damages
+    // a unit that is not hidden (the target or a splashed neighbour), or freezes one (T3's `military::attack` and
+    // `area_damage`). Before, every attack did, a 0-damage one too.
+    let defender_hidden = state
+        .tribes
+        .get(&defender_owner)
+        .and_then(|t| t.units.get(defender_idx))
+        .is_some_and(|u| u.effects.contains(&UnitEffect::Invisible));
+    let mut pacifist_reset =
+        atk_skills.contains(&SkillType::Freeze) || (def_damage > 0.0 && !defender_hidden);
+
     // Fog memory: defender remembers being hit here (real moves only).
     if state.settings._are_you_sure && def_damage > 0.0 {
         undos.push(crate::memory::note_attacked(
@@ -1123,6 +1134,9 @@ pub fn attack_unit(
                     get_defense_bonus(state, adj_enemy),
                 );
                 let individual_splash_damage = adj_res.splash_damage;
+                if individual_splash_damage > 0.0 && !adj_enemy.effects.contains(&UnitEffect::Invisible) {
+                    pacifist_reset = true;
+                }
 
                 let adj_owner = adj_enemy.owner;
                 let mut unit_died = false;
@@ -1199,6 +1213,17 @@ pub fn attack_unit(
                     }
                 }
             }
+        }
+    }
+
+    if pacifist_reset {
+        if let Some(tribe) = state.tribes.get_mut(&attacker_owner) {
+            let old_attacked = std::mem::replace(&mut tribe.attacked_this_turn, true);
+            undos.push(Box::new(move |s| {
+                if let Some(t) = s.tribes.get_mut(&attacker_owner) {
+                    t.attacked_this_turn = old_attacked;
+                }
+            }));
         }
     }
 

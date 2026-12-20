@@ -181,31 +181,17 @@ pub(super) fn generate_build_moves_with_occupancy(
             }
         }
 
-        // Structures rewarded from tasks
+        // Structures rewarded from tasks.
+        // Rules v123 (Polytopia-Bot plan 11, rows B8 and B9): a monument is available once its task is met, now or at
+        // any earlier point (`earned_monuments`), and is blocked only by having built it yourself; one standing in a
+        // captured city's territory no longer blocks it. The task's technology is part of its condition.
         let mut pending_monument_structures = Vec::new();
         for task in crate::types::TaskType::iter() {
             let setting = get_task_setting(task);
-
-            if let Some(tech) = setting.tech_type {
-                if !crate::settings::technology::has_technology(&tribe.tech_vanilla, tech) {
-                    continue;
-                }
-            }
-
-            let already_built = tribe.cities.iter().any(|c| {
-                c._territory.iter().any(|&t_idx| {
-                    if let Some(s) = crate::functions::get_structure_at(state, t_idx) {
-                        s.structure_type == setting.structure_type
-                    } else {
-                        false
-                    }
-                })
-            });
-            if already_built {
+            if tribe.built_unique_improvements.contains(&setting.structure_type) {
                 continue;
             }
-
-            if check_task(state, task) {
+            if tribe.earned_monuments.contains(&setting.structure_type) || check_task(state, task) {
                 let struct_settings = get_structure_setting(setting.structure_type);
                 if tribe.stars >= struct_settings.cost.unwrap_or(0) {
                     pending_monument_structures.push((setting.structure_type, struct_settings));
@@ -260,7 +246,11 @@ pub(super) fn generate_build_moves_with_occupancy(
                         if existing_struct.is_some() {
                             continue;
                         }
-                    } else if tile.has_road || crate::functions::is_city(state, idx) {
+                    } else if tile.has_road
+                        || crate::functions::is_city(state, idx)
+                        || existing_struct.is_some_and(|s| s.structure_type == StructureType::Village)
+                    {
+                        // Rules v123 (plan 11, row B1): a village or city tile already has a road.
                         continue;
                     }
 
@@ -294,34 +284,12 @@ pub(super) fn generate_build_moves_with_occupancy(
                         }
                     }
 
-                    if struct_type == StructureType::Bridge {
-                        let size = state.settings.size;
-                        let (x, y) = (idx % size, idx / size);
-
-                        // Vertical check
-                        let v_valid = if y > 0 && y < size - 1 {
-                            let terrain_up = crate::fow::get_terrain_at(state, idx - size, pov_id);
-                            let terrain_down = crate::fow::get_terrain_at(state, idx + size, pov_id);
-                            // Land is everything non-water/non-ocean
-                            !matches!(terrain_up, TerrainType::Water | TerrainType::Ocean)
-                                && !matches!(terrain_down, TerrainType::Water | TerrainType::Ocean)
-                        } else {
-                            false
-                        };
-
-                        // Horizontal check
-                        let h_valid = if x > 0 && x < size - 1 {
-                            let terrain_left = crate::fow::get_terrain_at(state, idx - 1, pov_id);
-                            let terrain_right = crate::fow::get_terrain_at(state, idx + 1, pov_id);
-                            !matches!(terrain_left, TerrainType::Water | TerrainType::Ocean)
-                                && !matches!(terrain_right, TerrainType::Water | TerrainType::Ocean)
-                        } else {
-                            false
-                        };
-
-                        if !v_valid && !h_valid {
-                            continue;
-                        }
+                    // Rules v123 (plan 11, row B3): a bridge needs land on both sides by the true terrain (fog
+                    // no longer counts as land) and no flood on its tile.
+                    if struct_type == StructureType::Bridge
+                        && (bridge_span(state, idx) == 0 || tile.is_flooded())
+                    {
+                        continue;
                     }
 
                     if struct_type == StructureType::Clathrus {
@@ -357,23 +325,65 @@ pub(super) fn generate_build_moves_with_occupancy(
             }
         }
 
-        // 4. Roads in neutral territory. Skip the board scan when roads are unavailable.
-        if let Some((_, road)) = unlocked_structures
+        // 4. Roads and bridges in neutral territory. Skip the board scan when neither is available.
+        // Rules v123 (Polytopia-Bot plan 11, rows B1 and B3): no road on a village (it already has one), and a bridge
+        // can be built on neutral water as a road can on neutral land, with a span by the true terrain and no flood.
+        let road = unlocked_structures
             .iter()
             .find(|(kind, _)| *kind == StructureType::Road)
-        {
+            .map(|(_, settings)| settings);
+        let bridge = unlocked_structures
+            .iter()
+            .find(|(kind, _)| *kind == StructureType::Bridge)
+            .map(|(_, settings)| settings);
+        if road.is_some() || bridge.is_some() {
             for (&idx, tile) in &state.tiles {
-                if tile.owner == 0
+                if tile.owner != 0
+                    || (state.settings._fow && !tile.explorers.contains(&pov_id))
+                    || occupied.enemy_at(state, idx, pov_id).is_some()
+                {
+                    continue;
+                }
+                let structure = crate::functions::get_structure_type_at(state, idx);
+                if let Some(road) = road
                     && !tile.has_road
-                    && (!state.settings._fow || tile.explorers.contains(&pov_id))
+                    && structure != Some(StructureType::Village)
                     && road.terrain_types.contains(&tile.terrain_type)
                     && !tile.is_algae()
-                    && occupied.enemy_at(state, idx, pov_id).is_none()
                 {
                     moves.push(Box::new(BuildMove::new(idx, StructureType::Road)));
                 }
+                if let Some(bridge) = bridge
+                    && structure.is_none()
+                    && !tile.is_flooded()
+                    && bridge.terrain_types.contains(&tile.terrain_type)
+                    && bridge_span(state, idx) != 0
+                {
+                    moves.push(Box::new(BuildMove::new(idx, StructureType::Bridge)));
+                }
             }
         }
+    }
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, row B3): the direction a bridge on `idx` would span, read from the true terrain
+/// (T3's `structures::bridge_span`): 1 north-south (land above and below), 2 east-west (land left and right), 0 none;
+/// north-south wins when both hold. Land is anything but Water and Ocean.
+pub fn bridge_span(state: &GameState, idx: i32) -> u8 {
+    let size = state.settings.size;
+    let (x, y) = (idx % size, idx / size);
+    let land = |i: i32| {
+        state
+            .tiles
+            .get(&i)
+            .is_some_and(|t| !matches!(t.terrain_type, TerrainType::Water | TerrainType::Ocean))
+    };
+    if y > 0 && y < size - 1 && land(idx - size) && land(idx + size) {
+        1
+    } else if x > 0 && x < size - 1 && land(idx - 1) && land(idx + 1) {
+        2
+    } else {
+        0
     }
 }
 

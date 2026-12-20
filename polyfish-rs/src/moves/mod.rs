@@ -339,7 +339,10 @@ fn generate_capture_moves(state: &GameState, unit: &UnitState, moves: &mut Vec<B
     }
 
     // Check Starfish (resource)
-    if let Some(Some(resource)) = state.resources.get(&idx).as_ref() {
+    // Rules v123 (Polytopia-Bot plan 11, row B11): Star Fishing is a build, so not on a tile with a structure (a port).
+    if let Some(Some(resource)) = state.resources.get(&idx).as_ref()
+        && crate::functions::get_structure_at(state, idx).is_none()
+    {
         if resource.resource_type == ResourceType::Starfish {
             let tribe = &state.tribes[&unit.owner];
             if crate::settings::technology::has_technology(

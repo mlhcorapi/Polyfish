@@ -102,16 +102,8 @@ impl Move for AttackMove {
             );
         }
 
-        // Mark the tribe as having attacked this turn for pacifist task
-        let old_attacked_this_turn = state
-            .tribes
-            .get(&attacker_owner)
-            .map(|t| t.attacked_this_turn)
-            .unwrap_or(false);
-        if let Some(tribe) = state.tribes.get_mut(&attacker_owner) {
-            tribe.attacked_this_turn = true;
-        }
-
+        // Rules v123 (Polytopia-Bot plan 11, row E7): `attack_unit` marks the tribe as having attacked (the Pacifist
+        // task) only when the attack damages a unit that is not hidden, or freezes one.
         let attack_undo = crate::actions::units::attack_unit(
             state,
             attacker_owner,
@@ -121,12 +113,7 @@ impl Move for AttackMove {
         );
 
         Ok(MoveResult {
-            undo: Box::new(move |s| {
-                attack_undo(s);
-                if let Some(t) = s.tribes.get_mut(&attacker_owner) {
-                    t.attacked_this_turn = old_attacked_this_turn;
-                }
-            }),
+            undo: attack_undo,
             rewards: None,
         })
     }

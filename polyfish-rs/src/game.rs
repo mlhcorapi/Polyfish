@@ -266,6 +266,9 @@ impl Game {
 
         // 5. Update scores (first time)
         sync_scores(&mut self.state);
+        // Rules v123 (plan 11, row B9): monuments earned in the loaded position (the game does the same before the
+        // first action on an imported state).
+        let _ = crate::settings::tasks::remember_monuments(&mut self.state);
         let _ = crate::settlement::record_observation(&mut self.state);
     }
 
@@ -391,6 +394,8 @@ impl Game {
             }
             // Rules v123 (plan 11, row V7): Diplomacy's capital vision, after the meeting check.
             let vision_undo = actions::discovery::capital_vision(&mut self.state);
+            // Rules v123 (plan 11, row B9): every player keeps the monuments it has earned.
+            let monuments_undo = crate::settings::tasks::remember_monuments(&mut self.state);
 
             // Track the move type in recent moves
             self.state
@@ -407,6 +412,7 @@ impl Game {
             Box::new(move |s: &mut GameState| {
                 s.settings._recent_moves.pop();
                 s._history.pop();
+                monuments_undo(s);
                 vision_undo(s);
                 discover_undo(s);
                 move_undo(s);
@@ -509,6 +515,8 @@ impl Game {
             let discover_undo = try_discover_other_tribes(&mut self.state);
             // Rules v123 (plan 11, row V7): Diplomacy's capital vision (score credit only in a simulation).
             let vision_undo = actions::discovery::capital_vision(&mut self.state);
+            // Rules v123 (plan 11, row B9): every player keeps the monuments it has earned.
+            let monuments_undo = crate::settings::tasks::remember_monuments(&mut self.state);
 
             // Track the move type in recent moves
             self.state
@@ -521,6 +529,7 @@ impl Game {
 
             Box::new(move |s: &mut GameState| {
                 s.settings._recent_moves.pop();
+                monuments_undo(s);
                 vision_undo(s);
                 discover_undo(s);
                 move_undo(s);
@@ -558,13 +567,15 @@ impl Game {
         if let Some(tribe) = state.tribes.get_mut(&active_pov) {
             let old_pacifist_turns = tribe.pacifist_turns;
             let old_attacked_this_turn = tribe.attacked_this_turn;
-            if tribe.attacked_this_turn {
-                tribe.pacifist_turns = 0;
-            }
-            // Only track if required meditation tech has been unlocked
-            else if has_technology(&tribe.tech_vanilla, TechnologyType::Meditation) {
-                tribe.pacifist_turns += 1;
-            }
+            // Rules v123 (Polytopia-Bot plan 11, row E7): an attack sets the counter to 0 and End Turn then adds 1
+            // with Meditation, so a turn with an attack ends at 1 (T3's `core::end_turn`). Before, it ended at 0.
+            let base = if tribe.attacked_this_turn {
+                0
+            } else {
+                tribe.pacifist_turns
+            };
+            tribe.pacifist_turns =
+                base + has_technology(&tribe.tech_vanilla, TechnologyType::Meditation) as i32;
             tribe.attacked_this_turn = false;
 
             undos.push(Box::new(move |s| {
@@ -698,6 +709,8 @@ impl Game {
         // Rules v123 (plan 11, row V7): the game checks Diplomacy's capital vision after End Turn too, for the
         // player whose turn starts.
         undos.push(actions::discovery::capital_vision(state));
+        // Rules v123 (plan 11, row B9): the game remembers earned monuments after End Turn too.
+        undos.push(crate::settings::tasks::remember_monuments(state));
 
         // Create the combined undo callback
         Box::new(move |s| {

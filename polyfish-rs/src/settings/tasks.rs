@@ -43,94 +43,106 @@ pub fn get_task_setting(task_type: TaskType) -> TaskSetting {
     }
 }
 
+/// Whether the player to move meets a task's condition now (see [`check_task_for`]).
 pub fn check_task(state: &GameState, task_type: TaskType) -> bool {
-    let pov_id = state.settings.current_player_turn_id;
-    let tribe = match state.tribes.get(&pov_id) {
+    check_task_for(state, state.settings.current_player_turn_id, task_type)
+}
+
+/// Whether `player_id` meets a task's condition now.
+///
+/// Rules v123 (Polytopia-Bot plan 11, row B9): the conditions are the game's (T3's `structures::monument_bits`):
+/// the Tower of Wisdom needs every technology of the tribe's own tree (it was any 25 technologies), the Emperor's
+/// Tomb needs Trade and 100 stars (it was Trade and 5 connected cities), the Gate of Power 10 kills, and the Eye of
+/// God every corner explored in a game with fog. A task once met stays met: [`remember_monuments`] keeps it in
+/// `TribeState::earned_monuments`, which the build moves read.
+pub fn check_task_for(state: &GameState, player_id: crate::PlayerId, task_type: TaskType) -> bool {
+    use crate::settings::technology::has_technology;
+    let tribe = match state.tribes.get(&player_id) {
         Some(t) => t,
         None => return false,
     };
 
     match task_type {
+        // Meditation, and 5 turns without an attack
         TaskType::Pacifist => {
-            // Must have Meditation
-            if !crate::settings::technology::has_technology(
-                &tribe.tech_vanilla,
-                TechnologyType::Meditation,
-            ) {
-                return false;
-            }
-            // Must not have attacked for 5 turns
-            tribe.pacifist_turns >= 5
+            has_technology(&tribe.tech_vanilla, TechnologyType::Meditation) && tribe.pacifist_turns >= 5
         }
-        TaskType::Genius => {
-            // Must have Philosophy requirement (checked by caller usually, but explicit here too)
-            if !crate::settings::technology::has_technology(
-                &tribe.tech_vanilla,
-                TechnologyType::Philosophy,
-            ) {
-                return false;
-            }
-            // Check if all techs researched. Standard tree is ~25 techs (excluding Unrequired?).
-            // 5 branches * 5 techs/branch = 25.
-            // Some special tribes might vary, but length check is a good heuristic.
-            const TOTAL_TECHS: usize = 25;
-            // If tech_vanilla includes Unrequired, it might be 26.
-            // Let's assume >= 22 implies "all" for safety or check exact.
-            // Better: Iterate all standard techs and check? No, that's slow.
-            // Let's assume strict length.
-            tribe.tech_vanilla.len() >= TOTAL_TECHS
-        }
-        TaskType::Wealth => {
-            if !crate::settings::technology::has_technology(
-                &tribe.tech_vanilla,
-                TechnologyType::Trade,
-            ) {
-                return false;
-            }
-            // Logic from TS: Connected Cities (Wealth vs Network distinct in Polytopia?)
-            // TS Wealth: connectedToCapital > 4 (via Trade)
-            // TS Network: connectedToCapital > 4 (via GrandBazaar)
-            // It seems redundant, but we follow TS logic.
-            // Accumulate check vs Filter check:
-            let connected_count = tribe
-                .cities
-                .iter()
-                .filter(|c| c.connected_to_capital)
-                .count();
-            connected_count > 4
-        }
+        TaskType::Genius => knows_whole_tree(tribe),
+        TaskType::Wealth => has_technology(&tribe.tech_vanilla, TechnologyType::Trade) && tribe.stars >= 100,
         TaskType::Explorer => {
-            // Check if all corners are explored by us.
+            // Every corner explored by this player, in a game with fog
             let size = state.settings.size;
             let corners = [0, size - 1, size * size - 1, size * size - size];
-            corners.iter().all(|&idx| {
-                if let Some(tile) = state.tiles.get(&idx) {
-                    tile.explorers.contains(&pov_id)
-                } else {
-                    false
-                }
-            })
+            state.settings._fow
+                && corners.iter().all(|&idx| {
+                    state
+                        .tiles
+                        .get(&idx)
+                        .is_some_and(|tile| tile.explorers.contains(&player_id))
+                })
         }
-        TaskType::Killer => tribe.kills > 9,
-        TaskType::Network => {
-            let connected_count = tribe
-                .cities
-                .iter()
-                .filter(|c| c.connected_to_capital)
-                .count();
-            connected_count > 4
-        }
-        TaskType::Metropolis => tribe.cities.iter().any(|c| c.level > 4),
+        TaskType::Killer => tribe.kills >= 10,
+        TaskType::Network => tribe.cities.iter().filter(|c| c.connected_to_capital).count() >= 5,
+        TaskType::Metropolis => tribe.cities.iter().any(|c| c.level >= 5),
+        // Cymanti (phase 6): Rituals and 3 conversions
         TaskType::Converter => {
-            // Must have Rituals tech
-            if !crate::settings::technology::has_technology(
-                &tribe.tech_vanilla,
-                TechnologyType::Rituals,
-            ) {
-                return false;
-            }
-            // Must have converted 3+ enemies
-            tribe.conversions >= 3
+            has_technology(&tribe.tech_vanilla, TechnologyType::Rituals) && tribe.conversions >= 3
         }
     }
+}
+
+/// Whether a tribe knows every technology of its own tree: the technologies reachable from Basic through the
+/// research links, each replaced by the tribe's own version (T3's `get all tech for tribe`).
+fn knows_whole_tree(tribe: &crate::states::TribeState) -> bool {
+    use crate::settings::technology::has_technology;
+    let mut seen = vec![TechnologyType::Basic];
+    let mut at = 0;
+    while at < seen.len() {
+        let tech = seen[at];
+        at += 1;
+        if !has_technology(&tribe.tech_vanilla, tech) {
+            return false;
+        }
+        for next in crate::moves::research::research_neighbors(tech, tribe.tribe_type) {
+            if next != TechnologyType::BeyondComprehension && !seen.contains(&next) {
+                seen.push(next);
+            }
+        }
+    }
+    true
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, row B9): every player keeps each monument whose task it has met, even when the
+/// condition is later lost (stars spent, for example), as the game does (T3's `structures::remember_monuments`,
+/// run after every action and End Turn). Returns the undo, which forgets only what this call added.
+pub fn remember_monuments(state: &mut GameState) -> crate::actions::UndoCallback {
+    use strum::IntoEnumIterator;
+    let mut ids: Vec<crate::PlayerId> = state.tribes.keys().copied().collect();
+    ids.sort_unstable();
+    let mut added: Vec<(crate::PlayerId, StructureType)> = Vec::new();
+    for id in ids {
+        for task in TaskType::iter() {
+            let structure = get_task_setting(task).structure_type;
+            let known = state
+                .tribes
+                .get(&id)
+                .is_some_and(|tribe| tribe.earned_monuments.contains(&structure));
+            if !known && check_task_for(state, id, task) {
+                if let Some(tribe) = state.tribes.get_mut(&id) {
+                    tribe.earned_monuments.insert(structure);
+                    added.push((id, structure));
+                }
+            }
+        }
+    }
+    if added.is_empty() {
+        return Box::new(|_| {});
+    }
+    Box::new(move |s: &mut GameState| {
+        for (id, structure) in added.iter().rev() {
+            if let Some(tribe) = s.tribes.get_mut(id) {
+                tribe.earned_monuments.remove(structure);
+            }
+        }
+    })
 }
