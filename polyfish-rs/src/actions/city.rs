@@ -443,11 +443,14 @@ pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback
                 state,
                 &contribution_before,
             ));
+            // Rules v123 (Polytopia-Bot plan 11, phase 4, found by the rules gate): the captor explores the whole square
+            // of the city's border radius, tiles another city rules included (T3's `capture::city`, "get city area").
+            let radius = city.border_size.max(1);
             undos.push(discover_tiles(
                 state,
                 pov_id,
                 None,
-                Some(city._territory.clone()),
+                Some(crate::functions::get_square_indices(tile_idx, radius, state.settings.size)),
             ));
 
             // Rules v123 (Polytopia-Bot plan 11, row D3): taking a capital ends every embassy with the player who held
