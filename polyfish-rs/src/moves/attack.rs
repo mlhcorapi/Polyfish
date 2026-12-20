@@ -102,6 +102,25 @@ impl Move for AttackMove {
             );
         }
 
+        // Rules v123 (Polytopia-Bot plan 11, row U8): a Convert unit with no attack (the Mind Bender) converts the
+        // target: no damage, no hit back, no kill. The converter is exhausted and the new owner explores around the
+        // converted unit (T3's `military::convert`). Polyfish used to make it a zero-damage attack.
+        if defender_idx.is_some() {
+            let attacker = &state.tribes[&attacker_owner].units[attacker_idx];
+            let settings = crate::settings::units::get_unit_setting(attacker.unit_type);
+            if settings.skills.contains(&crate::types::SkillType::Convert) && settings.attack <= 0.0 {
+                return Ok(MoveResult {
+                    undo: crate::actions::units::convert_by_attack(
+                        state,
+                        attacker_owner,
+                        attacker_idx,
+                        self.target_index,
+                    )?,
+                    rewards: None,
+                });
+            }
+        }
+
         // Rules v123 (Polytopia-Bot plan 11, row E7): `attack_unit` marks the tribe as having attacked (the Pacifist
         // task) only when the attack damages a unit that is not hidden, or freezes one.
         let attack_undo = crate::actions::units::attack_unit(

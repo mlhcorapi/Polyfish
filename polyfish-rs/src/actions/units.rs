@@ -23,6 +23,19 @@ pub fn remove_unit(
     killer_owner: Option<PlayerId>,
     killer_idx: Option<usize>,
 ) -> UndoCallback {
+    remove_unit_counted(state, unit_owner, unit_idx, killer_owner, killer_idx, true)
+}
+
+/// [`remove_unit`], with `casualty` saying whether the owner counts the unit as a casualty. Rules v123
+/// (Polytopia-Bot plan 11, rows U7 and U10): a disbanded unit is not one (T3's `military::remove`).
+pub fn remove_unit_counted(
+    state: &mut GameState,
+    unit_owner: PlayerId,
+    unit_idx: usize,
+    killer_owner: Option<PlayerId>,
+    killer_idx: Option<usize>,
+    casualty: bool,
+) -> UndoCallback {
     // Get the unit to remove
     let (removed_unit, tile_idx) = {
         let tribe = match state.tribes.get(&unit_owner) {
@@ -180,13 +193,16 @@ pub fn remove_unit(
                 }
             }
         }
-        if !removed_unit.converted {
-            tribe.score -= score_deduction;
-        }
-        tribe.casualties += 1;
+        // Rules v123 (row U8): a converted unit's score now belongs to its new owner, so it is deducted like any
+        // other unit's.
+        tribe.score -= score_deduction;
+        tribe.casualties += casualty as i32;
     }
 
     // Update killer stats
+    // Rules v123 (Polytopia-Bot plan 11, row U3): no experience for a killer that carries units (every boat) or is
+    // Static; a boat's passenger keeps the kills it had when it boarded (T3's `military::remove`).
+    let mut killer_xp = false;
     if let (Some(k_owner), Some(k_idx)) = (killer_owner, killer_idx) {
         if let Some(killer_tribe) = state.tribes.get_mut(&k_owner) {
             killer_tribe.kills += 1;
@@ -199,7 +215,11 @@ pub fn remove_unit(
             };
 
             if let Some(killer_unit) = killer_tribe.units.get_mut(adj_k_idx) {
-                killer_unit.kills += 1;
+                let skills = &get_unit_setting(killer_unit.unit_type).skills;
+                killer_xp = !skills.contains(&SkillType::Carry) && !skills.contains(&SkillType::Static);
+                if killer_xp {
+                    killer_unit.kills += 1;
+                }
             }
         }
     }
@@ -217,7 +237,7 @@ pub fn remove_unit(
                     k_idx
                 };
 
-                if let Some(killer_unit) = killer_tribe.units.get_mut(adj_k_idx) {
+                if killer_xp && let Some(killer_unit) = killer_tribe.units.get_mut(adj_k_idx) {
                     killer_unit.kills -= 1;
                 }
             }
@@ -225,10 +245,8 @@ pub fn remove_unit(
 
         // Restore to tribe
         if let Some(tribe) = s.tribes.get_mut(&unit_owner) {
-            if !removed_unit.converted {
-                tribe.score += score_deduction;
-            }
-            tribe.casualties -= 1;
+            tribe.score += score_deduction;
+            tribe.casualties -= casualty as i32;
             tribe.units.insert(unit_idx, removed_unit.clone());
 
             // PATCH: Re-patch everyone because the insert shifted them back!
@@ -255,6 +273,150 @@ pub fn remove_unit(
         }
     }));
 
+    crate::actions::chain_undos(undos)
+}
+
+/// Stomp: damage every enemy unit next to `to_tile_idx` with half the stomping unit's attack, rounded down; a Poison
+/// stomper also poisons them. Rules v123 (Polytopia-Bot plan 11, row U14): also run when a Giant embarks and becomes a
+/// Juggernaut (T3's `relocate_one`), so it lives in its own function.
+fn stomp_area(
+    state: &mut GameState,
+    unit_owner: PlayerId,
+    unit_idx: usize,
+    to_tile_idx: i32,
+    poison: bool,
+) -> UndoCallback {
+    let mut undos: Vec<UndoCallback> = Vec::new();
+    let adjacent_tiles = get_adjacent_indices(state, to_tile_idx, 1);
+
+    // Attacker stats (refetching to get current health/max_health from state)
+    let (atk_atk, atk_health, atk_max_health) = {
+        let tribe = state.tribes.get(&unit_owner).unwrap();
+        let unit = tribe.units.get(unit_idx).unwrap();
+        (
+            crate::functions::get_unit_attack(state, unit),
+            unit.health,
+            crate::functions::get_unit_max_health(unit),
+        )
+    };
+
+    let mut stomp_targets = Vec::new();
+
+    // 1. Identification Phase
+    for adj_idx in adjacent_tiles {
+        if let Some(adj_enemy) = crate::functions::get_true_enemy_at(state, adj_idx, unit_owner)
+        {
+            let adj_owner = adj_enemy.owner;
+            stomp_targets.push((adj_owner, adj_idx));
+        }
+    }
+
+    // 2. Application Phase
+    for (adj_owner, adj_tile_idx) in stomp_targets {
+        // Re-find the unit's current array index since indices shift on removal
+        let current_adj_unit_idx = state
+            .tribes
+            .get(&adj_owner)
+            .and_then(|t| t.units.iter().position(|u| u.coords.idx == adj_tile_idx));
+
+        if let Some(adj_unit_idx) = current_adj_unit_idx {
+            // Calculate Damage using combat formula
+            let (stomp_damage, unit_died, target_hidden) = {
+                let tribe = state.tribes.get(&adj_owner).unwrap();
+                let unit = tribe.units.get(adj_unit_idx).unwrap();
+                let target_hidden = unit.effects.contains(&UnitEffect::Invisible);
+
+                let def_def = crate::functions::get_unit_defense(unit);
+                let def_health = unit.health;
+                let def_max_health = crate::functions::get_unit_max_health(unit);
+                let def_bonus = crate::functions::get_defense_bonus(state, unit);
+
+                if state.settings._verbose {
+                    println!("Attacked {:?} ({})", unit.unit_type, unit.coords.idx);
+                }
+
+                let combat = calculate_combat(
+                    atk_atk,
+                    atk_health,
+                    atk_max_health,
+                    def_def,
+                    def_health,
+                    def_max_health,
+                    def_bonus,
+                );
+
+                // Stomp deals 50% damage, rounded down (same internal logic)
+                let damage = combat.splash_damage.floor();
+
+                (damage, def_health - damage <= 0.0, target_hidden)
+            };
+
+            // Rules v123 (Polytopia-Bot plan 11, row E7): a stomp that damages a unit that is not hidden resets
+            // the Pacifist task, as an attack does (T3's `area_damage`).
+            if stomp_damage > 0.0 && !target_hidden {
+                if let Some(tribe) = state.tribes.get_mut(&unit_owner) {
+                    let old_attacked = std::mem::replace(&mut tribe.attacked_this_turn, true);
+                    undos.push(Box::new(move |s| {
+                        if let Some(t) = s.tribes.get_mut(&unit_owner) {
+                            t.attacked_this_turn = old_attacked;
+                        }
+                    }));
+                }
+            }
+
+            if state.settings._are_you_sure && stomp_damage > 0.0 {
+                undos.push(crate::memory::note_attacked(state, adj_owner, adj_tile_idx));
+            }
+
+            if stomp_damage > 0.0 {
+                if let Some(tribe) = state.tribes.get_mut(&adj_owner) {
+                    if let Some(unit) = tribe.units.get_mut(adj_unit_idx) {
+                        unit.health -= stomp_damage as f32;
+
+                        // Undo for this damage
+                        undos.push(Box::new(move |s| {
+                            if let Some(t) = s.tribes.get_mut(&adj_owner) {
+                                if let Some(u) =
+                                    t.units.iter_mut().find(|u| u.coords.idx == adj_tile_idx)
+                                {
+                                    u.health += stomp_damage;
+                                }
+                            }
+                        }));
+                    }
+                }
+            }
+
+            // Apply Poison
+            if poison {
+                undos.push(crate::actions::try_add_effect(
+                    state,
+                    adj_owner,
+                    adj_unit_idx,
+                    UnitEffect::Poison,
+                ));
+            }
+
+            // Remove if dead
+            if unit_died {
+                // RE-FIND AGAIN because try_add_effect or other logic might have triggered a removal
+                let final_adj_unit_idx = state
+                    .tribes
+                    .get(&adj_owner)
+                    .and_then(|t| t.units.iter().position(|u| u.coords.idx == adj_tile_idx));
+
+                if let Some(u_idx) = final_adj_unit_idx {
+                    undos.push(remove_unit(
+                        state,
+                        adj_owner,
+                        u_idx,
+                        Some(unit_owner),
+                        Some(unit_idx),
+                    ));
+                }
+            }
+        }
+    }
     crate::actions::chain_undos(undos)
 }
 
@@ -440,136 +602,13 @@ pub fn step_unit(
 
     // Stomp: Deal damage to adjacent enemies (Plus formation) after moving
     if has_skill(old_type, SkillType::Stomp) {
-        let adjacent_tiles = get_adjacent_indices(state, to_tile_idx, 1);
-
-        // Attacker stats (refetching to get current health/max_health from state)
-        let (atk_atk, atk_health, atk_max_health) = {
-            let tribe = state.tribes.get(&unit_owner).unwrap();
-            let unit = tribe.units.get(unit_idx).unwrap();
-            (
-                crate::functions::get_unit_attack(state, unit),
-                unit.health,
-                crate::functions::get_unit_max_health(unit),
-            )
-        };
-
-        let mut stomp_targets = Vec::new();
-
-        // 1. Identification Phase
-        for adj_idx in adjacent_tiles {
-            if let Some(adj_enemy) = crate::functions::get_true_enemy_at(state, adj_idx, unit_owner)
-            {
-                let adj_owner = adj_enemy.owner;
-                stomp_targets.push((adj_owner, adj_idx));
-            }
-        }
-
-        // 2. Application Phase
-        for (adj_owner, adj_tile_idx) in stomp_targets {
-            // Re-find the unit's current array index since indices shift on removal
-            let current_adj_unit_idx = state
-                .tribes
-                .get(&adj_owner)
-                .and_then(|t| t.units.iter().position(|u| u.coords.idx == adj_tile_idx));
-
-            if let Some(adj_unit_idx) = current_adj_unit_idx {
-                // Calculate Damage using combat formula
-                let (stomp_damage, unit_died, target_hidden) = {
-                    let tribe = state.tribes.get(&adj_owner).unwrap();
-                    let unit = tribe.units.get(adj_unit_idx).unwrap();
-                    let target_hidden = unit.effects.contains(&UnitEffect::Invisible);
-
-                    let def_def = crate::functions::get_unit_defense(unit);
-                    let def_health = unit.health;
-                    let def_max_health = crate::functions::get_unit_max_health(unit);
-                    let def_bonus = crate::functions::get_defense_bonus(state, unit);
-
-                    if state.settings._verbose {
-                        println!("Attacked {:?} ({})", unit.unit_type, unit.coords.idx);
-                    }
-
-                    let combat = calculate_combat(
-                        atk_atk,
-                        atk_health,
-                        atk_max_health,
-                        def_def,
-                        def_health,
-                        def_max_health,
-                        def_bonus,
-                    );
-
-                    // Stomp deals 50% damage, rounded down (same internal logic)
-                    let damage = combat.splash_damage.floor();
-
-                    (damage, def_health - damage <= 0.0, target_hidden)
-                };
-
-                // Rules v123 (Polytopia-Bot plan 11, row E7): a stomp that damages a unit that is not hidden resets
-                // the Pacifist task, as an attack does (T3's `area_damage`).
-                if stomp_damage > 0.0 && !target_hidden {
-                    if let Some(tribe) = state.tribes.get_mut(&unit_owner) {
-                        let old_attacked = std::mem::replace(&mut tribe.attacked_this_turn, true);
-                        undos.push(Box::new(move |s| {
-                            if let Some(t) = s.tribes.get_mut(&unit_owner) {
-                                t.attacked_this_turn = old_attacked;
-                            }
-                        }));
-                    }
-                }
-
-                if state.settings._are_you_sure && stomp_damage > 0.0 {
-                    undos.push(crate::memory::note_attacked(state, adj_owner, adj_tile_idx));
-                }
-
-                if stomp_damage > 0.0 {
-                    if let Some(tribe) = state.tribes.get_mut(&adj_owner) {
-                        if let Some(unit) = tribe.units.get_mut(adj_unit_idx) {
-                            unit.health -= stomp_damage as f32;
-
-                            // Undo for this damage
-                            undos.push(Box::new(move |s| {
-                                if let Some(t) = s.tribes.get_mut(&adj_owner) {
-                                    if let Some(u) =
-                                        t.units.iter_mut().find(|u| u.coords.idx == adj_tile_idx)
-                                    {
-                                        u.health += stomp_damage;
-                                    }
-                                }
-                            }));
-                        }
-                    }
-                }
-
-                // Apply Poison
-                if has_skill(old_type, SkillType::Poison) {
-                    undos.push(crate::actions::try_add_effect(
-                        state,
-                        adj_owner,
-                        adj_unit_idx,
-                        UnitEffect::Poison,
-                    ));
-                }
-
-                // Remove if dead
-                if unit_died {
-                    // RE-FIND AGAIN because try_add_effect or other logic might have triggered a removal
-                    let final_adj_unit_idx = state
-                        .tribes
-                        .get(&adj_owner)
-                        .and_then(|t| t.units.iter().position(|u| u.coords.idx == adj_tile_idx));
-
-                    if let Some(u_idx) = final_adj_unit_idx {
-                        undos.push(remove_unit(
-                            state,
-                            adj_owner,
-                            u_idx,
-                            Some(unit_owner),
-                            Some(unit_idx),
-                        ));
-                    }
-                }
-            }
-        }
+        undos.push(stomp_area(
+            state,
+            unit_owner,
+            unit_idx,
+            to_tile_idx,
+            has_skill(old_type, SkillType::Poison),
+        ));
     }
 
     // AutoFlood
@@ -674,26 +713,38 @@ pub fn step_unit(
             }
         }
     }
-    // Hide logic
-    else if crate::functions::has_skill(
-        {
-            let tribe = state.tribes.get(&unit_owner).unwrap();
-            tribe.units.get(unit_idx).unwrap()
-        },
-        SkillType::Hide,
-    ) && !crate::functions::has_effect(
-        {
-            let tribe = state.tribes.get(&unit_owner).unwrap();
-            tribe.units.get(unit_idx).unwrap()
-        },
-        UnitEffect::Invisible,
-    ) {
+    // Hide logic. Rules v123 (Polytopia-Bot plan 11, phase 3, found by the rules gate): judged by the type after an
+    // embark or disembark, so a Cloak boarding as a Dinghy or a Dinghy landing as a Cloak hides too; a push does not hide
+    // (T3's `relocate_one`).
+    if !involuntary
+        && crate::functions::has_skill(
+            {
+                let tribe = state.tribes.get(&unit_owner).unwrap();
+                tribe.units.get(unit_idx).unwrap()
+            },
+            SkillType::Hide,
+        )
+        && !crate::functions::has_effect(
+            {
+                let tribe = state.tribes.get(&unit_owner).unwrap();
+                tribe.units.get(unit_idx).unwrap()
+            },
+            UnitEffect::Invisible,
+        )
+    {
         if let Some(tribe) = state.tribes.get_mut(&unit_owner) {
             if let Some(unit) = tribe.units.get_mut(unit_idx) {
                 should_remove_invis = true;
                 unit.effects.insert(UnitEffect::Invisible);
             }
         }
+    }
+
+    // Rules v123 (Polytopia-Bot plan 11, row U14): a unit that embarks as a boat with Stomp (a Giant becoming a
+    // Juggernaut) stomps where it embarked (T3's `relocate_one`).
+    let new_type = state.tribes[&unit_owner].units[unit_idx].unit_type;
+    if is_port && has_skill(new_type, SkillType::Stomp) && !has_skill(old_type, SkillType::Stomp) {
+        undos.push(stomp_area(state, unit_owner, unit_idx, to_tile_idx, false));
     }
 
     let unit_score_after = state
@@ -1147,7 +1198,9 @@ pub fn attack_unit(
                     get_unit_max_health(adj_enemy),
                     get_defense_bonus(state, adj_enemy),
                 );
-                let individual_splash_damage = adj_res.splash_damage;
+                // Rules v123 (Polytopia-Bot plan 11, row U17): half the damage, floored to a whole point (T3's
+                // `kernels::combat` and `area_damage`), as the stomp already is.
+                let individual_splash_damage = adj_res.splash_damage.floor();
                 if individual_splash_damage > 0.0
                     && !adj_enemy.effects.contains(&UnitEffect::Invisible)
                 {
@@ -1371,7 +1424,7 @@ pub fn attack_unit(
                 .tribes
                 .get(&attacker_owner)
                 .and_then(|t| t.units.get(attacker_idx))
-                .map(|u| is_steppable_for_push(state, u, def_coords))
+                .map(|u| can_advance_onto(state, u, def_coords))
                 .unwrap_or(false);
 
             if can_step {
@@ -1400,9 +1453,17 @@ pub fn attack_unit(
         let distance =
             crate::functions::get_chebyshev_distance(atk_coords, def_coords, state.settings.size);
 
+        // Rules v123 (Polytopia-Bot plan 11, row U2): only a defender whose owner has explored the attacker's tile
+        // hits back (T3's `military::attack`: the attacker must be one of the defender's attack options).
+        let seen = !state.settings._fow
+            || state
+                .tiles
+                .get(&atk_coords)
+                .is_some_and(|t| t.explorers.contains(&defender_owner));
         let can_retaliate = !def_skills.contains(&SkillType::Stiff)
             && !atk_skills.contains(&SkillType::Surprise)
-            && distance <= def_range;
+            && distance <= def_range
+            && seen;
 
         let atk_damage = result.defense_damage;
         if atk_damage > 0.0 && can_retaliate {
@@ -1476,6 +1537,15 @@ pub fn attack_unit(
         }
     }
 
+    // Rules v123 (Polytopia-Bot plan 11, row U6): after a kill, Persist leaves the unit able to attack only when it
+    // has another target from where it now stands (T3's `military::attack`).
+    let persist_target = defender_health_after <= 0.0
+        && state
+            .tribes
+            .get(&attacker_owner)
+            .and_then(|t| t.units.get(attacker_idx))
+            .is_some_and(|u| has_skill(u.unit_type, SkillType::Persist) && persist_has_target(state, u));
+
     // End attacker's turn (unless Persist allows chain attacks or DoubleAttack allows second attack)
     if let Some(tribe) = state.tribes.get_mut(&attacker_owner) {
         if let Some(unit) = tribe.units.get_mut(attacker_idx) {
@@ -1494,7 +1564,7 @@ pub fn attack_unit(
 
             if killed_defender && has_persist {
                 // A kill advance uses the push path, which exhausts the unit from v115 onward.
-                unit.attacked = false;
+                unit.attacked = !persist_target;
             } else {
                 // DoubleAttack allows 2 attacks, so only set attacked=true after 2nd attack
                 if has_double_attack && unit.attacks_performed < 2 {
@@ -1536,6 +1606,87 @@ pub fn attack_unit(
             undo(s);
         }
     })
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, row U6): whether a Persist unit that has just killed has another target from
+/// its tile. When its range is within its sight (1, or 2 for a Scout), every other player's unit in range counts,
+/// hidden or on an unexplored tile, except a peace partner's; otherwise only the units it could attack (T3's
+/// `military::attack`, the game's attack options with hidden units included).
+fn persist_has_target(state: &GameState, unit: &UnitState) -> bool {
+    let range = get_unit_setting(unit.unit_type).range;
+    let sight = 1 + has_skill(unit.unit_type, SkillType::Scout) as i32;
+    let owner = unit.owner;
+    get_adjacent_indices(state, unit.coords.idx, range)
+        .into_iter()
+        .any(|t| {
+            let Some(tile) = state.tiles.get(&t) else {
+                return false;
+            };
+            let Some(other) = tile._unit_owner_id.filter(|&o| o != 0 && o != owner) else {
+                return false;
+            };
+            if is_at_peace(state, owner, other) {
+                return false;
+            }
+            range <= sight
+                || ((!state.settings._fow || tile.explorers.contains(&owner))
+                    && get_true_unit_at(state, t)
+                        .is_some_and(|u| !u.effects.contains(&UnitEffect::Invisible)))
+        })
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, phase 3, found by the rules gate): whether a unit that has killed its target
+/// may advance onto the target's tile, by the unit's allowed terrain (T3's `military::attack`, "get battle results"):
+/// a flyer anywhere; a boat onto a bridge, water, ocean with Sailing (or Algae), and land (a mountain with Climbing;
+/// a water-only unit only onto Flooded land or a village); a land unit onto field, forest and ice, a mountain with
+/// Climbing, and water or ocean only by a bridge, Algae, or its owner's own port when it can enter that water (Fishing
+/// for water, Sailing for ocean) and can embark. The gate found Polyfish letting a boat advance onto ocean without
+/// Sailing (three cases); the other terms follow T3's code and were not seen to differ.
+fn can_advance_onto(state: &GameState, unit: &UnitState, idx: i32) -> bool {
+    if get_true_unit_at(state, idx).is_some() {
+        return false;
+    }
+    let Some(tile) = state.tiles.get(&idx) else {
+        return false;
+    };
+    let settings = get_unit_setting(unit.unit_type);
+    if settings.skills.contains(&SkillType::Fly) {
+        return true;
+    }
+    let Some(tribe) = state.tribes.get(&unit.owner) else {
+        return false;
+    };
+    let unlocked = |terrain: TerrainType| {
+        tribe.tech_vanilla.iter().any(|t| {
+            crate::settings::technology::technology_setting(t.tech_type).unlocks_terrain == Some(terrain)
+        })
+    };
+    let structure = get_structure_type_at(state, idx);
+    let bridge = structure == Some(StructureType::Bridge);
+    if settings.skills.contains(&SkillType::Float) {
+        return bridge
+            || match tile.terrain_type {
+                TerrainType::Water => true,
+                TerrainType::Ocean => unlocked(TerrainType::Ocean) || tile.is_algae(),
+                _ if settings.skills.contains(&SkillType::Water) => {
+                    tile.is_flooded() || structure == Some(StructureType::Village)
+                }
+                TerrainType::Mountain => unlocked(TerrainType::Mountain),
+                _ => true,
+            };
+    }
+    match tile.terrain_type {
+        TerrainType::Mountain => unlocked(TerrainType::Mountain),
+        TerrainType::Water | TerrainType::Ocean => {
+            bridge
+                || tile.is_algae()
+                || (unlocked(tile.terrain_type)
+                    && structure == Some(StructureType::Port)
+                    && tile.owner == unit.owner
+                    && tribe.tribe_type != TribeType::Cymanti)
+        }
+        _ => true,
+    }
 }
 
 /// Heal a unit
@@ -2120,6 +2271,28 @@ pub fn convert_unit(
         .and_then(|t| t._unit_owner_id)
         .ok_or("No target")?;
 
+    // Rules v123 (Polytopia-Bot plan 11, row U8): the converted unit's new home is the converter's current capital
+    // (its capital while it owns it, else its first city in tile order), or none for an Independent unit or a player
+    // with no city (T3's `military::convert_action`, `structures::current_capital`).
+    let target_type = state.tribes[&target_owner]
+        .units
+        .iter()
+        .find(|u| u.coords.idx == target_idx)
+        .map(|u| u.unit_type)
+        .ok_or("Target unit not found")?;
+    let new_home = if has_skill(target_type, SkillType::Independent) {
+        None
+    } else {
+        crate::functions::get_capital_city(state, converter_owner)
+            .map(|c| c.idx)
+            .or_else(|| state.tribes[&converter_owner].cities.iter().map(|c| c.idx).min())
+            .map(|idx| Coords::from_index(idx, state.settings.size))
+    };
+    let rituals = crate::settings::technology::has_technology(
+        &state.tribes[&converter_owner].tech_vanilla,
+        TechnologyType::Rituals,
+    );
+
     // 2. Perform conversion (change owner)
     // Find unit in old tribe
     let (mut unit, old_idx) = {
@@ -2169,7 +2342,14 @@ pub fn convert_unit(
         unit.converted = true; // Mark as converted
         unit.attacked = true;
         unit.moved = true;
-        unit.effects.clear(); // Converted units lose effects
+        unit.home_coords = new_home;
+        // Rules v123 (row U8): the unit keeps its health, veteran status and effects, except Bubble and Swift.
+        unit.effects.remove(&UnitEffect::Bubble);
+        unit.effects.remove(&UnitEffect::Swift);
+        if rituals {
+            // The Cymanti conversion task counts conversions only once Rituals is researched (T3).
+            tribe.conversions += 1;
+        }
 
         tribe.units.push(unit); // Move the modified unit
         tribe.units.len() - 1
@@ -2187,6 +2367,11 @@ pub fn convert_unit(
     if let Some(old_tribe) = state.tribes.get_mut(&target_owner) {
         old_tribe.score -= score_loss;
     }
+    // Rules v123 (row U8): the unit's full score moves to the converter (T3). Polyfish counted a converted unit as
+    // worth nothing to its new owner.
+    if let Some(new_tribe) = state.tribes.get_mut(&converter_owner) {
+        new_tribe.score += score_loss;
+    }
 
     // Update tile owner
     if let Some(tile) = state.tiles.get_mut(&target_idx) {
@@ -2202,6 +2387,10 @@ pub fn convert_unit(
 
         // 1. Remove from new tribe
         if let Some(tribe) = s.tribes.get_mut(&converter_owner) {
+            tribe.score -= score_loss;
+            if rituals {
+                tribe.conversions -= 1;
+            }
             if new_idx < tribe.units.len() {
                 tribe.units.remove(new_idx);
             }
@@ -2236,6 +2425,49 @@ pub fn convert_unit(
     }))
 }
 
+/// Rules v123 (Polytopia-Bot plan 11, row U8): a Mind Bender's attack. The target changes sides (`convert_unit`), the
+/// converter is exhausted, and the converter's owner explores around the converted unit: radius 2 on a mountain or
+/// for a Scout, else 1 (T3's `military::convert`).
+pub fn convert_by_attack(
+    state: &mut GameState,
+    converter_owner: PlayerId,
+    converter_idx: usize,
+    target_tile: i32,
+) -> Result<UndoCallback, String> {
+    let converter_tile = state.tribes[&converter_owner].units[converter_idx].coords.idx;
+    let mut undos: Vec<UndoCallback> = vec![convert_unit(state, converter_tile, target_tile)?];
+
+    let converter = &mut state.tribes.get_mut(&converter_owner).unwrap().units[converter_idx];
+    let (old_moved, old_attacked) = (converter.moved, converter.attacked);
+    let had_double = converter.effects.remove(&UnitEffect::DoubleReady);
+    converter.moved = true;
+    converter.attacked = true;
+    undos.push(Box::new(move |s: &mut GameState| {
+        if let Some(u) = s.tribes.get_mut(&converter_owner).and_then(|t| t.units.get_mut(converter_idx)) {
+            u.moved = old_moved;
+            u.attacked = old_attacked;
+            if had_double {
+                u.effects.insert(UnitEffect::DoubleReady);
+            }
+        }
+    }));
+
+    let converted = state.tribes[&converter_owner]
+        .units
+        .iter()
+        .find(|u| u.coords.idx == target_tile)
+        .cloned();
+    if let Some(unit) = converted {
+        undos.push(crate::actions::discovery::discover_tiles(
+            state,
+            converter_owner,
+            Some(&unit),
+            None,
+        ));
+    }
+    Ok(crate::actions::chain_undos(undos))
+}
+
 /// Disband a unit and partial refund
 pub fn disband_unit(
     state: &mut GameState,
@@ -2255,14 +2487,38 @@ pub fn disband_unit(
         return Err("Tribe not found".to_string());
     };
 
-    let settings = get_unit_setting(unit_type);
-    let refund = (settings.cost as f32 * 0.5).floor() as i32;
+    // Rules v123 (Polytopia-Bot plan 11, row U10): half the full cost, rounded down: the unit's own cost plus the
+    // cost of a unit on board. A Dinghy, Pirate or Juggernaut carries no separate unit, so a Dinghy pays back 4 and a
+    // Pirate 1. The refund goes to the unit's owner (the player who disbands it, or a player losing their last city,
+    // row U7). A disbanded unit is no casualty and drops no spores (T3's `military::disband_one`).
+    let passenger = state.tribes[&unit_owner].units[unit_idx].passenger_type;
+    let full = get_unit_setting(unit_type).cost + passenger.map(|p| get_unit_setting(p).cost).unwrap_or(0);
+    let refund = full.div_euclid(2);
 
     let mut undos = Vec::new();
-    if refund > 0 {
-        undos.push(gain_stars(state, refund));
+    let poisoned = state.tribes[&unit_owner].units[unit_idx]
+        .effects
+        .remove(&UnitEffect::Poison);
+    if poisoned {
+        undos.push(Box::new(move |s: &mut GameState| {
+            if let Some(u) = s.tribes.get_mut(&unit_owner).and_then(|t| t.units.get_mut(unit_idx)) {
+                u.effects.insert(UnitEffect::Poison);
+            }
+        }) as UndoCallback);
     }
-    undos.push(remove_unit(state, unit_owner, unit_idx, None, None));
+    undos.push(remove_unit_counted(state, unit_owner, unit_idx, None, None, false));
+    if refund > 0 {
+        if unit_owner == state.settings.current_player_turn_id {
+            undos.push(gain_stars(state, refund));
+        } else if let Some(t) = state.tribes.get_mut(&unit_owner) {
+            t.stars += refund;
+            undos.push(Box::new(move |s: &mut GameState| {
+                if let Some(t) = s.tribes.get_mut(&unit_owner) {
+                    t.stars -= refund;
+                }
+            }));
+        }
+    }
 
     Ok(chain_undos(undos))
 }

@@ -260,7 +260,6 @@ pub fn claim_territory(
 
 /// Capture a city or village
 pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback, String> {
-    use crate::actions::units::remove_unit;
     use crate::functions::get_square_indices;
     use crate::states::CityState;
     use crate::types::TribeType;
@@ -361,9 +360,10 @@ pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback
                     0
                 };
 
-                // Remove all units
+                // Rules v123 (Polytopia-Bot plan 11, row U7): every unit of the eliminated player is disbanded, its
+                // refund paid to that player, and none counts as a casualty (T3's `capture`, `disband_of`).
                 for i in (0..unit_count).rev() {
-                    undos.push(remove_unit(state, tile_owner, i, Some(pov_id), None));
+                    undos.push(crate::actions::units::disband_unit(state, tile_owner, i)?);
                 }
             }
 

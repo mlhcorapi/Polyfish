@@ -165,6 +165,7 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
         },
 
         // Agent units
+        // Rules v123 (Polytopia-Bot plan 11, row U1): the Cloak and the Dinghy are Stiff (no hitting back).
         U::Cloak => UnitSetting {
             cost: 8,
             attack: 0.0,
@@ -178,7 +179,8 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
                 S::Dash,
                 S::Scout,
                 S::Creep,
-                S::Static
+                S::Static,
+                S::Stiff
             ],
             ..Default::default()
         },
@@ -192,6 +194,8 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
             skills: skills![S::Dash, S::Surprise, S::Independent, S::Static],
             ..Default::default()
         },
+        // Rules v123 (plan 11, row U11): no Independent tag, as in the game's data and T3. A Pirate is made only by a
+        // Dagger embarking, so it still has no home; a converted Pirate gets the converter's capital (row U8).
         U::Pirate => UnitSetting {
             cost: 2,
             attack: 2.0,
@@ -204,13 +208,13 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
                 S::Float,
                 S::Dash,
                 S::Surprise,
-                S::Independent,
                 S::Static
             ],
             ..Default::default()
         },
+        // Rules v123 (plan 11, rows U1 and U11): Stiff, and it costs 8 (the owner's figure; T3 agrees).
         U::Dinghy => UnitSetting {
-            cost: 2,
+            cost: 8,
             attack: 0.0,
             movement: 2,
             defense: 0.5,
@@ -223,7 +227,8 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
                 S::Infiltrate,
                 S::Dash,
                 S::Scout,
-                S::Static
+                S::Static,
+                S::Stiff
             ],
             ..Default::default()
         },

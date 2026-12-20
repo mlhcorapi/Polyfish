@@ -18,7 +18,7 @@ pub fn generate_unit_action_moves_for_unit(
     let idx = unit.coords.idx;
 
     // Promote
-    if !unit.veteran && unit.kills >= 3 && !functions::has_skill(unit, SkillType::Static) {
+    if functions::is_promotable(unit) {
         moves.push(Box::new(PromoteMove::new(idx)));
     }
 
@@ -31,6 +31,11 @@ pub fn generate_unit_action_moves_for_unit(
         if enemies_around {
             moves.push(Box::new(ExplodeMove::new(idx)));
         }
+    }
+
+    // Rules v123 (Polytopia-Bot plan 11, row M7): disembark in place, whether or not the boat has moved or attacked.
+    if super::disembark::can_disembark(state, unit) {
+        moves.push(Box::new(DisembarkMove::new(idx)));
     }
 
     if unit.moved || unit.attacked {
