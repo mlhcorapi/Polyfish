@@ -24,7 +24,9 @@ fn check_units(state: GameState, expected: &[(TribeType, UnitType)], route: &str
         assert_eq!(tile.owner, id, "{label}");
         assert_eq!(tile._unit_owner_id, Some(id), "{label}");
         assert_eq!((unit.owner, unit.unit_type), (id, unit_type), "{label}");
-        assert_eq!(unit.health, 10.0, "{label}");
+        // Rules v123 (Polytopia-Bot plan 11, row T5): a starting unit has its full health (15 for a Defender or Swordsman).
+        let full = polyfish::functions::get_unit_max_health(unit);
+        assert_eq!(unit.health, full, "{label}");
         assert!(unit.effects.is_empty(), "{label}");
         assert_eq!(unit.coords, capital, "{label}");
         assert_eq!(unit.prev_coords, capital, "{label}");
