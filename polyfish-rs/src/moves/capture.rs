@@ -105,13 +105,15 @@ impl Move for CaptureMove {
                     }));
                 }
 
-                // Update capturer's home
+                // Update capturer's home. Rules v123 (Polytopia-Bot plan 11, phase 4, found by the rules gate): an
+                // Independent unit (a Dagger) gets none (T3's `capture::city`).
                 let map_size = state.settings.size;
                 if let Some(tribe) = state.tribes.get_mut(&unit_owner) {
                     if let Some(unit) = tribe.units.get_mut(capturer_idx) {
                         let old_home_coords = unit.home_coords;
-                        unit.home_coords =
-                            Some(crate::coords::Coords::from_index(self.src_index, map_size));
+                        let independent = crate::functions::has_skill(unit, crate::types::SkillType::Independent);
+                        unit.home_coords = (!independent)
+                            .then(|| crate::coords::Coords::from_index(self.src_index, map_size));
                         undos.push(Box::new(move |s: &mut crate::states::GameState| {
                             if let Some(t) = s.tribes.get_mut(&unit_owner) {
                                 if let Some(u) = t.units.get_mut(capturer_idx) {
