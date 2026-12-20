@@ -20,5 +20,12 @@ pub(super) fn starting_unit(tribe: TribeType, owner: PlayerId, coords: Coords) -
     unit.coords = coords;
     unit.prev_coords = coords;
     unit.home_coords = Some(coords);
+    // Rules v123 (Polytopia-Bot plan 11, row T5): a start unit has its full health (T3's `tribes::start`): 15 for
+    // Quetzali's Defender and Vengir's Swordsman, the default 10 for every other. Written as a literal so the
+    // starting-unit proof (verification/aeneas/geometry/StartingUnit.lean) can read it; the test
+    // `mapgen_starting_units` checks it against `get_unit_max_health` for every tribe.
+    if matches!(unit_type, UnitType::Defender | UnitType::Swordsman) {
+        unit.health = 15.0;
+    }
     unit
 }
