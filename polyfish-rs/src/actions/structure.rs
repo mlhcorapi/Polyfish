@@ -206,6 +206,130 @@ pub fn destroy_structure(state: &mut GameState, idx: i32) -> UndoCallback {
     chain_undos(undos)
 }
 
+/// The structures whose level the game keeps from their neighbours: Windmill, Sawmill, Forge (a count of the Farms,
+/// Lumber Huts or Mines around them) and Market (from those three's levels).
+fn has_neighbour_level(structure_type: StructureType) -> bool {
+    !get_structure_setting(structure_type).adjacent_types.is_empty()
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, rows B13 and B14): store every Windmill's, Sawmill's and Forge's level (the
+/// number of same-owner neighbours with a Farm, Lumber Hut or Mine) and then every Market's (from those new levels), as
+/// the game does after every build, destroy and city capture (T3's `structures::adjust_building_population`; the
+/// population side is `adjust_structure_population`). Before, these structures stayed at level 1. The Market's income
+/// reads the stored levels ([`crate::functions::get_market_income`]).
+pub fn sync_production_levels(state: &mut GameState) -> UndoCallback {
+    use crate::functions::{market_level, production_level};
+    let mut new_levels: std::collections::BTreeMap<i32, i32> = std::collections::BTreeMap::new();
+    let mut markets = Vec::new();
+    for (&idx, structure) in state.structures.iter() {
+        let Some(structure) = structure else { continue };
+        if structure.structure_type == StructureType::Market {
+            markets.push(idx);
+        } else if let Some(level) = production_level(state, idx) {
+            new_levels.insert(idx, level);
+        }
+    }
+    for idx in markets {
+        let level = market_level(state, idx, |j| {
+            new_levels
+                .get(&j)
+                .copied()
+                .unwrap_or_else(|| get_structure_at(state, j).map_or(0, |s| s.level))
+        });
+        new_levels.insert(idx, level);
+    }
+    let mut old_levels = Vec::new();
+    for (idx, level) in new_levels {
+        if let Some(Some(structure)) = state.structures.get_mut(&idx) {
+            if structure.level != level {
+                old_levels.push((idx, structure.level));
+                structure.level = level;
+            }
+        }
+    }
+    if old_levels.is_empty() {
+        return Box::new(|_| {});
+    }
+    Box::new(move |s: &mut GameState| {
+        for (idx, level) in old_levels.into_iter().rev() {
+            if let Some(Some(structure)) = s.structures.get_mut(&idx) {
+                structure.level = level;
+            }
+        }
+    })
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, rows B13 and B14): at the start of `owner`'s turn, after its income, every
+/// Windmill, Sawmill, Forge and Market on its tiles moves its stored level one step at a time to what its neighbours
+/// give now, each step changing its city's population by the structure's population (T3's
+/// `structures::refresh_levels`, whose last-in-first-out order is kept: a Market reads its neighbours' levels as they
+/// stand when its turn in the queue comes).
+pub fn refresh_production_levels(state: &mut GameState, owner: crate::states::PlayerId) -> UndoCallback {
+    use crate::functions::{market_level, production_level};
+    let level_now = |state: &GameState, idx: i32| -> i32 {
+        match get_structure_at(state, idx).map(|s| s.structure_type) {
+            Some(StructureType::Market) => {
+                market_level(state, idx, |j| get_structure_at(state, j).map_or(0, |s| s.level))
+            }
+            _ => production_level(state, idx).unwrap_or(0),
+        }
+    };
+    let size = state.settings.size;
+    let mut queue: Vec<(i32, i32)> = Vec::new();
+    for idx in 0..size * size {
+        let Some(structure) = get_structure_at(state, idx) else { continue };
+        if !has_neighbour_level(structure.structure_type)
+            || state.tiles.get(&idx).is_none_or(|t| t.owner != owner)
+        {
+            continue;
+        }
+        let d = level_now(state, idx) - structure.level;
+        for _ in 0..d.abs() {
+            queue.push((idx, d.signum()));
+        }
+    }
+    if queue.is_empty() {
+        return Box::new(|_| {});
+    }
+    let mut old_levels: Vec<(i32, i32)> = Vec::new();
+    let mut amount: std::collections::BTreeMap<i32, i32> = std::collections::BTreeMap::new();
+    while let Some((idx, sign)) = queue.pop() {
+        let now = level_now(state, idx);
+        let Some(Some(structure)) = state.structures.get_mut(&idx) else { continue };
+        let stored = structure.level;
+        if (sign > 0 && stored < now) || (sign < 0 && stored > now && stored > 0) {
+            if !old_levels.iter().any(|(i, _)| *i == idx) {
+                old_levels.push((idx, stored));
+            }
+            structure.level += sign;
+            let population = get_structure_setting(structure.structure_type).reward_pop;
+            let city = state
+                .tiles
+                .get(&idx)
+                .and_then(|t| t.ruling_city_coords)
+                .map(|c| c.idx)
+                .filter(|&c| crate::functions::get_city_at(state, c).is_some_and(|c| c.owner == owner));
+            if let Some(city) = city {
+                *amount.entry(city).or_insert(0) += sign * population;
+            }
+        }
+    }
+    let mut undos: Vec<UndoCallback> = Vec::new();
+    undos.push(Box::new(move |s: &mut GameState| {
+        for (idx, level) in old_levels.into_iter().rev() {
+            if let Some(Some(structure)) = s.structures.get_mut(&idx) {
+                structure.level = level;
+            }
+        }
+    }));
+    for (city, amount) in amount {
+        if amount != 0 {
+            undos.push(add_population(state, city, amount));
+        }
+    }
+    chain_undos(undos)
+}
+
 /// Build a structure (spend stars, create, add pop)
 pub fn build_structure(
     state: &mut GameState,
@@ -227,6 +351,8 @@ pub fn build_structure(
     undos.push(create_structure(state, idx, structure_type, 1));
 
     adjust_structure_population(state, idx, structure_type, 1, &mut undos);
+    // Rules v123 (plan 11, rows B13 and B14): store the neighbour-given levels.
+    undos.push(sync_production_levels(state));
 
     chain_undos(undos)
 }

@@ -474,9 +474,10 @@ pub fn step_unit(
 
             if let Some(adj_unit_idx) = current_adj_unit_idx {
                 // Calculate Damage using combat formula
-                let (stomp_damage, unit_died) = {
+                let (stomp_damage, unit_died, target_hidden) = {
                     let tribe = state.tribes.get(&adj_owner).unwrap();
                     let unit = tribe.units.get(adj_unit_idx).unwrap();
+                    let target_hidden = unit.effects.contains(&UnitEffect::Invisible);
 
                     let def_def = crate::functions::get_unit_defense(unit);
                     let def_health = unit.health;
@@ -500,8 +501,21 @@ pub fn step_unit(
                     // Stomp deals 50% damage, rounded down (same internal logic)
                     let damage = combat.splash_damage.floor();
 
-                    (damage, def_health - damage <= 0.0)
+                    (damage, def_health - damage <= 0.0, target_hidden)
                 };
+
+                // Rules v123 (Polytopia-Bot plan 11, row E7): a stomp that damages a unit that is not hidden resets
+                // the Pacifist task, as an attack does (T3's `area_damage`).
+                if stomp_damage > 0.0 && !target_hidden {
+                    if let Some(tribe) = state.tribes.get_mut(&unit_owner) {
+                        let old_attacked = std::mem::replace(&mut tribe.attacked_this_turn, true);
+                        undos.push(Box::new(move |s| {
+                            if let Some(t) = s.tribes.get_mut(&unit_owner) {
+                                t.attacked_this_turn = old_attacked;
+                            }
+                        }));
+                    }
+                }
 
                 if state.settings._are_you_sure && stomp_damage > 0.0 {
                     undos.push(crate::memory::note_attacked(state, adj_owner, adj_tile_idx));

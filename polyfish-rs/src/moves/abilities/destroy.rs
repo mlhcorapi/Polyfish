@@ -24,9 +24,14 @@ impl Move for DestroyMove {
         state: &mut GameState,
         _: crate::moves::MoveExecution,
     ) -> Result<MoveResult, String> {
-        let undo = crate::actions::structure::destroy_structure(state, self.target_index);
+        let destroy_undo = crate::actions::structure::destroy_structure(state, self.target_index);
+        // Rules v123 (Polytopia-Bot plan 11, rows B13 and B14): store the neighbour-given levels.
+        let levels_undo = crate::actions::structure::sync_production_levels(state);
         Ok(MoveResult {
-            undo,
+            undo: Box::new(move |s| {
+                levels_undo(s);
+                destroy_undo(s);
+            }),
             rewards: None,
         })
     }

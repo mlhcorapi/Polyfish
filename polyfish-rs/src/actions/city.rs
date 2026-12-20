@@ -14,8 +14,21 @@ use crate::states::GameState;
 /// - Leveling up if threshold reached
 /// - Generating rewards (stubbed for now)
 /// - Updating score
+///
+/// Rules v123 (Polytopia-Bot plan 11, row E5): the city may belong to any player (a connection lost by the player who
+/// is not moving, for example), as in T3's `add_population_vector`; it levels up only on its owner's turn, otherwise
+/// at its owner's next turn start ([`start_level_ups`]). Before, only the mover's cities changed.
 pub fn add_population(state: &mut GameState, city_tile_idx: i32, amount: i32) -> UndoCallback {
-    let pov_id = state.settings.current_player_turn_id;
+    let mover = state.settings.current_player_turn_id;
+    let Some(pov_id) = state
+        .tribes
+        .iter()
+        .find(|(_, t)| t.cities.iter().any(|c| c.idx == city_tile_idx))
+        .map(|(&id, _)| id)
+    else {
+        return Box::new(|_| {});
+    };
+    let levels_up = pov_id == mover;
 
     // Find the city. Capture only the fields this function mutates — a
     // whole-struct clone would clobber sibling undos (e.g. the
@@ -42,11 +55,6 @@ pub fn add_population(state: &mut GameState, city_tile_idx: i32, amount: i32) ->
     // Update city
     if let Some(tribe) = state.tribes.get_mut(&pov_id) {
         if let Some(city) = tribe.cities.get_mut(city_idx) {
-            city.population += amount;
-            city.progress += amount;
-
-            // println!("City at {} progress {}", city_tile_idx, city.progress);
-
             // Capture old structure level for undo
             let old_struct_level = state
                 .structures
@@ -54,13 +62,11 @@ pub fn add_population(state: &mut GameState, city_tile_idx: i32, amount: i32) ->
                 .and_then(|s| s.as_ref())
                 .map(|s| s.level);
 
-            // Incremental score: 5 per population point
-            let pop_score_gain = amount * crate::score::CITY_POPULATION_SCORE;
-            tribe.score += pop_score_gain;
+            let score_before = crate::score::get_city_score(city);
+            city.population += amount;
+            city.progress += amount;
 
-            let mut total_score = pop_score_gain;
-
-            while city.progress >= city.level + 1 {
+            while levels_up && city.progress >= city.level + 1 {
                 let next = city.level + 1;
                 city.level += 1;
                 city.progress -= next;
@@ -70,35 +76,18 @@ pub fn add_population(state: &mut GameState, city_tile_idx: i32, amount: i32) ->
                 if let Some(Some(struct_state)) = state.structures.get_mut(&city_tile_idx) {
                     struct_state.level += 1;
                 }
-
-                // Level up is worth 50 points
-                let lvl_score_gain = crate::score::CITY_LEVEL_UP_SCORE;
-                tribe.score += lvl_score_gain;
-                total_score += lvl_score_gain;
-
-                // println!(
-                //     "City at {} leveled up to level {}",
-                //     city_tile_idx, city.level
-                // );
             }
 
-            while city.progress < 0 && city.level > 1 {
-                city.progress += city.level;
-                city.level -= 1;
-                city.production = (city.production - 1).max(1);
+            // Rules v123 (Polytopia-Bot plan 11, row E3): a city never loses a level; population lost below its last
+            // level-up stays as negative progress, which costs income (E2) and score. Before, the city dropped a level
+            // for each level's worth lost, down to level 1.
 
-                // Update structure level if it exists
-                if let Some(Some(struct_state)) = state.structures.get_mut(&city_tile_idx) {
-                    struct_state.level = struct_state.level.saturating_sub(1).max(1);
-                }
+            // Rules v123 (plan 11, row E8): the score changes by the city's score after minus before
+            // (`score::get_city_score`; T3's `add_population_vector`). It was 5 per population and 50 per level-up.
+            let total_score = crate::score::get_city_score(city) - score_before;
+            tribe.score += total_score;
 
-                // Level down removes the 50 point bonus
-                let lvl_score_loss = crate::score::CITY_LEVEL_UP_SCORE;
-                tribe.score -= lvl_score_loss;
-                total_score -= lvl_score_loss;
-            }
-
-            if total_score != 0 {
+            if total_score != 0 || old_struct_level.is_some() {
                 undos.push(Box::new(move |s: &mut GameState| {
                     if let Some(t) = s.tribes.get_mut(&pov_id) {
                         t.score -= total_score;
@@ -127,6 +116,31 @@ pub fn add_population(state: &mut GameState, city_tile_idx: i32, amount: i32) ->
         }
     }));
 
+    chain_undos(undos)
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, row E5): at the start of `owner`'s turn, after its income, each of its cities
+/// that gained enough population off its turn levels up, from the highest tile down (T3's `economy::start_level_ups`).
+pub fn start_level_ups(state: &mut GameState, owner: crate::states::PlayerId) -> UndoCallback {
+    let mut ready: Vec<i32> = state
+        .tribes
+        .get(&owner)
+        .map(|t| {
+            t.cities
+                .iter()
+                .filter(|c| c.progress >= c.level + 1)
+                .map(|c| c.idx)
+                .collect()
+        })
+        .unwrap_or_default();
+    if ready.is_empty() {
+        return Box::new(|_| {});
+    }
+    ready.sort_unstable_by(|a, b| b.cmp(a));
+    let undos: Vec<UndoCallback> = ready
+        .into_iter()
+        .map(|idx| add_population(state, idx, 0))
+        .collect();
     chain_undos(undos)
 }
 
@@ -429,6 +443,9 @@ pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback
             undos.push(crate::actions::connection::update_capital_connections(
                 state, tile_owner,
             ));
+            // Rules v123 (Polytopia-Bot plan 11, rows B13 and B14): store the neighbour-given levels, which the
+            // change of owner moves.
+            undos.push(crate::actions::structure::sync_production_levels(state));
         }
     } else {
         // Case 2: Capture Neutral Village (New City)
