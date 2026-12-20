@@ -333,7 +333,9 @@ mod tests {
         full.seek(2).unwrap();
         let mut partial = recorded_match(full.game().clone(), []);
         let expected: Vec<_> = full.observed_resources(1).collect();
-        assert_eq!(expected.len(), 6);
+        // Rules v123 (Polytopia-Bot plan 11, row V1): game is always visible, so player 1 (Climbing only) also sees
+        // the game at tile 38 (6 resources under the old rules).
+        assert_eq!(expected.len(), 7);
         assert_eq!(partial.observed_resources(1).collect::<Vec<_>>(), expected);
         assert_eq!(
             observe(&mut partial).unwrap().probabilities[35],

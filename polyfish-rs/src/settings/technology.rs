@@ -165,6 +165,8 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             requires: Some(Climbing),
             next: vec![Philosophy],
             unlocks_task: vec![TaskType::Pacifist],
+            // Rules v123 (Polytopia-Bot plan 11, row T1): the Mountain Temple comes with Meditation.
+            unlocks_structure: Some(StructureType::MountainTemple),
             ..Default::default()
         },
         Philosophy => TechnologySetting {
@@ -174,7 +176,6 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             unlocks_special_units: vec![UnitType::Shaman],
             unlocks_other: 1, // discount
             unlocks_task: vec![TaskType::Genius],
-            unlocks_structure: Some(StructureType::MountainTemple),
             ..Default::default()
         },
 
@@ -368,8 +369,8 @@ pub fn get_tech_cost(num_cities: i32, tier: i32, has_philosophy: bool) -> i32 {
     // Polytopia official: 4 + (cities * tier)
     let cost = 4 + (num_cities * tier);
     if has_philosophy {
-        // Philosophy gives ~33% discount
-        ((cost as f32) * 0.66).ceil() as i32
+        // Literacy: the game multiplies by 0.66666f (rules v123, Polytopia-Bot plan 11, row T3)
+        ((cost as f32) * 0.66666f32).ceil() as i32
     } else {
         cost
     }
@@ -410,35 +411,28 @@ pub fn resolve_tech_for_tribe(tech: TechnologyType, tribe: TribeType) -> Technol
 }
 
 /// Get a list of technologies that are currently researchable by a tribe
+///
+/// Rules v123 (Polytopia-Bot plan 11, row T2): the technologies a tribe could research now, in its own tree only:
+/// a child or a parent of a technology it has (the set the research moves offer, and the game's unlockable techs).
+/// Before, every technology of every tribe was scanned, so ruins could give one tribe another tribe's technology
+/// (Waterways, for example), and a replaced technology could be listed twice. Sorted by id, so the ruins' draw does
+/// not depend on iteration order.
 pub fn get_researchable_techs(
     tech_list: &[crate::states::TechnologyState],
     tribe_type: TribeType,
 ) -> Vec<TechnologyType> {
-    use strum::IntoEnumIterator;
     let mut researchable = Vec::new();
-
-    for tech in TechnologyType::iter() {
-        if tech == TechnologyType::Basic || tech == TechnologyType::BeyondComprehension {
-            continue;
-        }
-
-        // Standard techs are 1-24 range in current implementation (mostly)
-        // But we should use the settings to check prerequisites.
-        let resolved = resolve_tech_for_tribe(tech, tribe_type);
-
-        if !has_technology(tech_list, resolved) {
-            let settings = technology_setting(resolved);
-            if let Some(req) = settings.requires {
-                // To be researchable, prerequisite must be RESEARCHED
-                if has_technology(tech_list, req) {
-                    researchable.push(resolved);
-                }
-            } else if settings.tier == Some(1) {
-                // Tier 1 techs are always researchable
-                researchable.push(resolved);
+    for entry in tech_list {
+        for next in crate::moves::research::research_neighbors(entry.tech_type, tribe_type) {
+            if next == TechnologyType::Basic || next == TechnologyType::BeyondComprehension {
+                continue;
+            }
+            if !has_technology(tech_list, next) && !researchable.contains(&next) {
+                researchable.push(next);
             }
         }
     }
+    researchable.sort_by_key(|t| *t as i8);
     researchable
 }
 

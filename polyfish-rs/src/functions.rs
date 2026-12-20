@@ -168,25 +168,28 @@ pub fn is_resource_visible_to_tribe(
         return false; // strict? should be only ruins but visually its the same thing
     }
 
+    // Rules v123 (Polytopia-Bot plan 11, row V1): a resource shows once its improvement is unlocked or
+    // unlockable. Fruit, game and fish always; crop and metal with any tech of their branch; starfish from Sailing.
+    let has = |t: TechnologyType| has_technology(&tribe.tech_vanilla, t);
     match resource_type {
-        // Fruit, Starfish, and Spores are always visible
         ResourceType::Fruit
-        | ResourceType::Starfish
+        | ResourceType::Game
+        | ResourceType::Fish
         | ResourceType::Spores
         | ResourceType::None => true,
-        // Crop requires Organization OR Farming
         ResourceType::Crop => {
-            has_technology(&tribe.tech_vanilla, TechnologyType::Organization)
-                || has_technology(&tribe.tech_vanilla, TechnologyType::Farming)
+            has(TechnologyType::Organization)
+                || has(TechnologyType::Farming)
+                || has(TechnologyType::Construction)
         }
-        // Metal requires Climbing
-        ResourceType::Metal => has_technology(&tribe.tech_vanilla, TechnologyType::Climbing),
-        // Game (animal) requires Hunting
-        ResourceType::Game => has_technology(&tribe.tech_vanilla, TechnologyType::Hunting),
-        // Fish requires Fishing
-        ResourceType::Fish => has_technology(&tribe.tech_vanilla, TechnologyType::Fishing),
-        // AquaCrop (Aquarion) - requires FreeDiving
-        ResourceType::AquaCrop => has_technology(&tribe.tech_vanilla, TechnologyType::FreeDiving),
+        ResourceType::Metal => {
+            has(TechnologyType::Climbing)
+                || has(TechnologyType::Mining)
+                || has(TechnologyType::Smithery)
+        }
+        ResourceType::Starfish => has(TechnologyType::Sailing) || has(TechnologyType::Navigation),
+        // AquaCrop (Aquarion) - requires FreeDiving (special tribes: plan 11 phase 6)
+        ResourceType::AquaCrop => has(TechnologyType::FreeDiving),
     }
 }
 
@@ -908,7 +911,14 @@ pub fn get_star_exchange(state: &GameState, player_id: PlayerId) -> i32 {
     } else {
         ((score - 1) / 1000 + 1).min(5)
     };
-    1 + 2 * multiplier
+    // Rules v123 (Polytopia-Bot plan 11, row V4): in a two-player game, meeting player 1 (the first to move) pays 2
+    // stars more (the game's "should add away stars").
+    let away = if state.tribes.len() == 2 && player_id == crate::game::STARTING_OWNER_ID {
+        2
+    } else {
+        0
+    };
+    1 + 2 * multiplier + away
 }
 
 /// Calculate a combat preview between an attacker and defender unit.

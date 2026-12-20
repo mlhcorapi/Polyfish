@@ -106,7 +106,17 @@ fn first_contact_respects_fog_and_invisibility() {
     use polyfish::types::UnitEffect;
 
     let mut game = fixture(MapSize::Tiny);
-    let idx = game.state.tribes[&2].units[0].coords.idx;
+    // Rules v123 (Polytopia-Bot plan 11, row V3): seeing a city also meets its tribe, so the unit leaves its capital
+    // (still hidden from player 1) for a neighbouring tile before its own visibility is tested.
+    let capital = game.state.tribes[&2].cities[0].idx;
+    let size = game.state.settings.size;
+    let idx = polyfish::functions::get_adjacent_indices(&game.state, capital, 1)
+        .into_iter()
+        .find(|i| *i != capital && !game.state.tiles[i].is_water_terrain())
+        .expect("the capital has a land neighbour");
+    game.state.tiles[&capital].explorers.remove(&1);
+    game.state.tribes.get_mut(&2).unwrap().units[0].coords =
+        polyfish::coords::Coords::from_index(idx, size);
     game.state.tiles[&idx].explorers.remove(&1);
     let _ = try_discover_other_tribes(&mut game.state);
     assert!(game.state.tribes[&1].known_players.is_empty());

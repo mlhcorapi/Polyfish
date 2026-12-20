@@ -246,10 +246,19 @@ impl Game {
             }
         }
 
-        // 4. Update initial vision for all tribes
+        // 4. Update initial vision for all tribes.
+        // Rules v123 (Polytopia-Bot plan 11, row V5): turns no longer re-explore around units and cities, so a loaded
+        // game keeps the tiles it had explored. Only a tribe that has explored nothing yet (a new game) gets its
+        // starting vision here; before, every load re-explored and could add tiles and score.
         let old_sure = self.state.settings._are_you_sure;
         self.state.settings._are_you_sure = true;
-        let ids: Vec<PlayerId> = self.state.tribes.keys().cloned().collect();
+        let ids: Vec<PlayerId> = self
+            .state
+            .tribes
+            .keys()
+            .cloned()
+            .filter(|id| !self.state.tiles.values().any(|t| t.explorers.contains(id)))
+            .collect();
         for id in ids {
             let _ = update_exploration(&mut self.state, id);
         }
@@ -380,6 +389,8 @@ impl Game {
             if self.state.settings._fow {
                 discover_undo = try_discover_other_tribes(&mut self.state);
             }
+            // Rules v123 (plan 11, row V7): Diplomacy's capital vision, after the meeting check.
+            let vision_undo = actions::discovery::capital_vision(&mut self.state);
 
             // Track the move type in recent moves
             self.state
@@ -396,6 +407,7 @@ impl Game {
             Box::new(move |s: &mut GameState| {
                 s.settings._recent_moves.pop();
                 s._history.pop();
+                vision_undo(s);
                 discover_undo(s);
                 move_undo(s);
             }) as UndoCallback
@@ -495,6 +507,8 @@ impl Game {
 
             // Try discovering new tribes after the move (won't actually reveal in simulation)
             let discover_undo = try_discover_other_tribes(&mut self.state);
+            // Rules v123 (plan 11, row V7): Diplomacy's capital vision (score credit only in a simulation).
+            let vision_undo = actions::discovery::capital_vision(&mut self.state);
 
             // Track the move type in recent moves
             self.state
@@ -507,6 +521,7 @@ impl Game {
 
             Box::new(move |s: &mut GameState| {
                 s.settings._recent_moves.pop();
+                vision_undo(s);
                 discover_undo(s);
                 move_undo(s);
             }) as UndoCallback
@@ -613,8 +628,9 @@ impl Game {
 
         let new_pov = state.settings.current_player_turn_id;
 
-        // Update exploration for new tribe
-        undos.push(update_exploration(state, new_pov));
+        // Rules v123 (Polytopia-Bot plan 11, row V5): nothing is explored at the start of a turn. Tiles are explored
+        // when units move, are trained or upgraded, when borders grow and by the other actions that explore; the
+        // game-start exploration in `from_json` stays.
 
         // Process start turn effects
         undos.push(actions::process_start_turn_effects(state, new_pov));
@@ -678,6 +694,10 @@ impl Game {
                 }
             }
         }
+
+        // Rules v123 (plan 11, row V7): the game checks Diplomacy's capital vision after End Turn too, for the
+        // player whose turn starts.
+        undos.push(actions::discovery::capital_vision(state));
 
         // Create the combined undo callback
         Box::new(move |s| {
