@@ -267,7 +267,8 @@ fn edge_allowed(profile: MapgenProfile, index: i32, width: i32) -> bool {
     let edge = row.min(col).min(width - 1 - row).min(width - 1 - col);
     match profile {
         MapgenProfile::Legacy | MapgenProfile::DrylandsSpacing => edge >= 2 && edge != 3,
-        MapgenProfile::DrylandsEdge | MapgenProfile::DenseDrylands => edge >= 1,
+        // Polytopia-Bot change (plan 14): Game boards follow the game's rule, off the edge row.
+        MapgenProfile::DrylandsEdge | MapgenProfile::DenseDrylands | MapgenProfile::Game => edge >= 1,
     }
 }
 
@@ -278,6 +279,7 @@ fn placement_spacing_boundaries_use_board_coordinates() {
         MapgenProfile::DrylandsEdge,
         MapgenProfile::DrylandsSpacing,
         MapgenProfile::DenseDrylands,
+        MapgenProfile::Game,
     ] {
         for capital in [false, true] {
             let clearance = if !capital
