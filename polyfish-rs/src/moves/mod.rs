@@ -851,9 +851,17 @@ fn generate_attack_moves(
         return;
     }
 
+    // Rules v123 (Polytopia-Bot plan 11, row U13): only targets on tiles the attacker's owner has explored (T3's
+    // `military::attack_targets`); a hidden unit was already never a target.
+    let explored = |idx: i32| {
+        !state.settings._fow
+            || state.tiles.get(&idx).is_some_and(|t| t.explorers.contains(&unit.owner))
+    };
+
     if crate::functions::has_skill(unit, SkillType::Infiltrate) {
         for target_idx in get_adjacent_indices(state, from_idx, 1) {
-            if crate::functions::is_enemy_city(state, target_idx, unit.owner)
+            if explored(target_idx)
+                && crate::functions::is_enemy_city(state, target_idx, unit.owner)
                 && !crate::functions::is_under_siege(state, target_idx)
             {
                 moves.push(Box::new(AttackMove::new(from_idx, target_idx)));
@@ -868,6 +876,9 @@ fn generate_attack_moves(
 
         // Check all tiles in range
         for target_idx in adjacent_indices(state.settings.size, from_idx, range) {
+            if !explored(target_idx) {
+                continue;
+            }
             if let Some(enemy) = occupied.enemy_at(state, target_idx, unit.owner) {
                 if !crate::functions::is_at_peace(state, unit.owner, enemy.owner) {
                     moves.push(Box::new(AttackMove::new(from_idx, target_idx)));

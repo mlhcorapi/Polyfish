@@ -165,6 +165,7 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
         },
 
         // Agent units
+        // Rules v123 (Polytopia-Bot plan 11, row U1): the Cloak and the Dinghy are Stiff (no hitting back).
         U::Cloak => UnitSetting {
             cost: 8,
             attack: 0.0,
@@ -178,7 +179,8 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
                 S::Dash,
                 S::Scout,
                 S::Creep,
-                S::Static
+                S::Static,
+                S::Stiff
             ],
             ..Default::default()
         },
@@ -209,8 +211,9 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
             ],
             ..Default::default()
         },
+        // Rules v123 (plan 11, rows U1 and U11): Stiff, and it costs 8 (the owner's figure; T3 agrees).
         U::Dinghy => UnitSetting {
-            cost: 2,
+            cost: 8,
             attack: 0.0,
             movement: 2,
             defense: 0.5,
@@ -223,7 +226,8 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
                 S::Infiltrate,
                 S::Dash,
                 S::Scout,
-                S::Static
+                S::Static,
+                S::Stiff
             ],
             ..Default::default()
         },

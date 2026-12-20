@@ -23,6 +23,19 @@ pub fn remove_unit(
     killer_owner: Option<PlayerId>,
     killer_idx: Option<usize>,
 ) -> UndoCallback {
+    remove_unit_counted(state, unit_owner, unit_idx, killer_owner, killer_idx, true)
+}
+
+/// [`remove_unit`], with `casualty` saying whether the owner counts the unit as a casualty. Rules v123
+/// (Polytopia-Bot plan 11, rows U7 and U10): a disbanded unit is not one (T3's `military::remove`).
+pub fn remove_unit_counted(
+    state: &mut GameState,
+    unit_owner: PlayerId,
+    unit_idx: usize,
+    killer_owner: Option<PlayerId>,
+    killer_idx: Option<usize>,
+    casualty: bool,
+) -> UndoCallback {
     // Get the unit to remove
     let (removed_unit, tile_idx) = {
         let tribe = match state.tribes.get(&unit_owner) {
@@ -183,10 +196,13 @@ pub fn remove_unit(
         if !removed_unit.converted {
             tribe.score -= score_deduction;
         }
-        tribe.casualties += 1;
+        tribe.casualties += casualty as i32;
     }
 
     // Update killer stats
+    // Rules v123 (Polytopia-Bot plan 11, row U3): no experience for a killer that carries units (every boat) or is
+    // Static; a boat's passenger keeps the kills it had when it boarded (T3's `military::remove`).
+    let mut killer_xp = false;
     if let (Some(k_owner), Some(k_idx)) = (killer_owner, killer_idx) {
         if let Some(killer_tribe) = state.tribes.get_mut(&k_owner) {
             killer_tribe.kills += 1;
@@ -199,7 +215,11 @@ pub fn remove_unit(
             };
 
             if let Some(killer_unit) = killer_tribe.units.get_mut(adj_k_idx) {
-                killer_unit.kills += 1;
+                let skills = &get_unit_setting(killer_unit.unit_type).skills;
+                killer_xp = !skills.contains(&SkillType::Carry) && !skills.contains(&SkillType::Static);
+                if killer_xp {
+                    killer_unit.kills += 1;
+                }
             }
         }
     }
@@ -217,7 +237,7 @@ pub fn remove_unit(
                     k_idx
                 };
 
-                if let Some(killer_unit) = killer_tribe.units.get_mut(adj_k_idx) {
+                if killer_xp && let Some(killer_unit) = killer_tribe.units.get_mut(adj_k_idx) {
                     killer_unit.kills -= 1;
                 }
             }
@@ -228,7 +248,7 @@ pub fn remove_unit(
             if !removed_unit.converted {
                 tribe.score += score_deduction;
             }
-            tribe.casualties -= 1;
+            tribe.casualties -= casualty as i32;
             tribe.units.insert(unit_idx, removed_unit.clone());
 
             // PATCH: Re-patch everyone because the insert shifted them back!
@@ -1147,7 +1167,9 @@ pub fn attack_unit(
                     get_unit_max_health(adj_enemy),
                     get_defense_bonus(state, adj_enemy),
                 );
-                let individual_splash_damage = adj_res.splash_damage;
+                // Rules v123 (Polytopia-Bot plan 11, row U17): half the damage, floored to a whole point (T3's
+                // `kernels::combat` and `area_damage`), as the stomp already is.
+                let individual_splash_damage = adj_res.splash_damage.floor();
                 if individual_splash_damage > 0.0
                     && !adj_enemy.effects.contains(&UnitEffect::Invisible)
                 {
@@ -1400,9 +1422,17 @@ pub fn attack_unit(
         let distance =
             crate::functions::get_chebyshev_distance(atk_coords, def_coords, state.settings.size);
 
+        // Rules v123 (Polytopia-Bot plan 11, row U2): only a defender whose owner has explored the attacker's tile
+        // hits back (T3's `military::attack`: the attacker must be one of the defender's attack options).
+        let seen = !state.settings._fow
+            || state
+                .tiles
+                .get(&atk_coords)
+                .is_some_and(|t| t.explorers.contains(&defender_owner));
         let can_retaliate = !def_skills.contains(&SkillType::Stiff)
             && !atk_skills.contains(&SkillType::Surprise)
-            && distance <= def_range;
+            && distance <= def_range
+            && seen;
 
         let atk_damage = result.defense_damage;
         if atk_damage > 0.0 && can_retaliate {
