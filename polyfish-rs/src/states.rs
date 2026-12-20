@@ -647,7 +647,8 @@ pub struct GameState {
     #[serde(default)]
     pub initial_seed: i64,
     /// Added in the mlhcorapi/Polyfish fork (Polytopia-Bot plan 13): the state's content name for this process, never
-    /// serialized; `Debug` prints the same text for every stamp. See `game::kept`.
+    /// serialized, unnamed in a default or deserialized state; `Debug` prints the same text for every stamp. See
+    /// `game::kept`.
     #[serde(skip)]
     pub _stamp: crate::game::StateStamp,
 }
@@ -668,7 +669,7 @@ impl Default for GameState {
             _messages: Vec::new(),
             _history: Vec::new(),
             initial_seed: 0,
-            _stamp: crate::game::StateStamp::fresh(),
+            _stamp: crate::game::StateStamp::UNNAMED, // a constant: the verified map generator calls this
         }
     }
 }

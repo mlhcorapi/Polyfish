@@ -189,6 +189,51 @@ fn observations_and_restamps_are_new_states() {
 }
 
 #[test]
+fn default_states_are_unnamed_until_the_engine_names_them() {
+    use polyfish::{GameState, StateStamp};
+    // A default state draws nothing (the map generator's proofs allow no atomics) and is unnamed.
+    assert!(GameState::default()._stamp.is_unnamed());
+    assert_eq!(StateStamp::default(), StateStamp::UNNAMED);
+    // The engine's constructors name their states, each with its own name.
+    let a = Game::new();
+    let b = Game::new();
+    assert!(!a.stamp().is_unnamed() && !b.stamp().is_unnamed() && a.stamp() != b.stamp());
+    let game = game(2);
+    assert!(!game.stamp().is_unnamed());
+    let view = research::observation(&game, game.current_player_id());
+    assert!(!view.stamp().is_unnamed() && view.stamp() != game.stamp());
+    let loaded = Game::from_json(&game.to_json().unwrap()).unwrap();
+    assert!(!loaded.stamp().is_unnamed());
+    // A state written in directly is unnamed: its kept list is never current, and `simulate_kept` refuses it.
+    let mut raw = Game::new();
+    raw.state = game.state.clone();
+    raw.state._stamp = StateStamp::UNNAMED;
+    let kept = raw.kept_decision();
+    assert!(kept.stamp().is_unnamed() && !kept.is_current(&raw));
+    assert_eq!(
+        raw.simulate_kept(&kept, 0, TurnRotation::SamePlayer).err(),
+        Some(ActionError::StaleDecision)
+    );
+    // `name_if_unnamed` names it once; then its list is current and a path stamp follows from the name.
+    raw.name_if_unnamed();
+    let named = raw.stamp();
+    assert!(!named.is_unnamed());
+    raw.name_if_unnamed();
+    assert_eq!(raw.stamp(), named, "a named state keeps its name");
+    let kept = raw.kept_decision();
+    assert!(kept.is_current(&raw));
+    let _undo = raw.simulate_kept(&kept, 0, TurnRotation::SamePlayer).unwrap();
+    assert_eq!(raw.stamp(), named.child(0, TurnRotation::SamePlayer));
+    // `decision` names an unnamed state before its children take path stamps.
+    let mut raw = Game::new();
+    raw.state = game.state.clone();
+    raw.state._stamp = StateStamp::UNNAMED;
+    let action = raw.legal_actions().into_iter().next().unwrap();
+    let _undo = raw.simulate(&action, TurnRotation::SamePlayer).unwrap();
+    assert!(!raw.stamp().is_unnamed());
+}
+
+#[test]
 fn shadow_mode_catches_a_write_the_stamp_missed() {
     polyfish::game::set_shadow(true);
     let mut game = game(2);

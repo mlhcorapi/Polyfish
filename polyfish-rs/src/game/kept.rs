@@ -8,7 +8,12 @@
 //!
 //! **Stamps.** Every [`GameState`] carries a 128-bit [`StateStamp`] that names its content for this process. It is
 //! never serialized, never shown by `Debug` (it prints the same text for every stamp), and a clone keeps it:
-//! - a new state (default, deserialized) and [`Game::restamp`] draw a fresh stamp from a process-wide counter;
+//! - a state made by `GameState::default()` or deserialized is *unnamed* ([`StateStamp::UNNAMED`], a constant, so
+//!   the map generator never reaches the counter below: the fork's Aeneas proofs of it allow no atomics). The
+//!   engine's own constructors ([`Game::new`], [`Game::from_json`], [`Game::post_load`], `research::observation`)
+//!   and [`Game::decision`] name it; a list kept from an unnamed state is never current, so [`Game::simulate_kept`]
+//!   refuses it;
+//! - [`Game::restamp`] draws a fresh stamp from a process-wide counter;
 //! - simulating a move from a list ([`Game::simulate`], [`Decision::simulate_index`], [`Game::simulate_kept`]) gives
 //!   the child the stamp `hash(parent stamp, the move's index, the rotation)`: the list's order is fixed, so the same
 //!   path from the same root always gives the same stamp, and copies that took the same path share it;
@@ -55,6 +60,15 @@ fn mix128(lo: u64, hi: u64, x: u64) -> u128 {
 }
 
 impl StateStamp {
+    /// The stamp of a state no one has named yet (see the module documentation). Never current for a kept list.
+    pub const UNNAMED: StateStamp = StateStamp(0);
+
+    /// Whether this is [`StateStamp::UNNAMED`].
+    #[inline]
+    pub fn is_unnamed(self) -> bool {
+        self.0 == 0
+    }
+
     /// A stamp no other state of this process has had.
     pub fn fresh() -> Self {
         let n = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
@@ -79,9 +93,10 @@ impl StateStamp {
     }
 }
 
+/// Unnamed: a constant, so that `GameState::default()` (which the verified map generator calls) draws nothing.
 impl Default for StateStamp {
     fn default() -> Self {
-        StateStamp::fresh()
+        StateStamp::UNNAMED
     }
 }
 
@@ -127,9 +142,10 @@ impl KeptDecision {
         self.inner.stamp
     }
 
-    /// Whether `game` is still the state this list was built from (its stamp is unchanged).
+    /// Whether `game` is still the state this list was built from (its stamp is unchanged). Never for a list kept
+    /// from an unnamed state.
     pub fn is_current(&self, game: &Game) -> bool {
-        self.inner.stamp == game.state._stamp
+        !self.inner.stamp.is_unnamed() && self.inner.stamp == game.state._stamp
     }
 
     /// Builds `game`'s list in full and compares it with this one, move for move and in order. `Err` names the first
@@ -169,7 +185,16 @@ impl Game {
         self.state._stamp = StateStamp::fresh();
     }
 
-    /// Builds the current legal list once and keeps it with this state's stamp ([`Game::decision`]'s list).
+    /// Names an unnamed state (a fresh stamp); a named one keeps its stamp.
+    #[inline]
+    pub fn name_if_unnamed(&mut self) {
+        if self.state._stamp.is_unnamed() {
+            self.restamp();
+        }
+    }
+
+    /// Builds the current legal list once and keeps it with this state's stamp ([`Game::decision`]'s list). The list
+    /// of an unnamed state is never current: name it first ([`Game::name_if_unnamed`]).
     pub fn kept_decision(&self) -> KeptDecision {
         KeptDecision {
             inner: Arc::new(KeptInner {

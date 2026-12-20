@@ -1,5 +1,6 @@
 // Modified in the mlhcorapi/Polyfish fork, 2026-12-20 (Polytopia-Bot plan 13, S1 and S2): a decision keeps its state's
-// stamp, a simulated child gets the path stamp, and `ActionError::StaleDecision` refuses a kept list from another state.
+// stamp (naming an unnamed state first), a simulated child gets the path stamp, and `ActionError::StaleDecision` refuses
+// a kept list from another state.
 use super::Game;
 use crate::actions::UndoCallback;
 use crate::moves::{Move, ResignMove};
@@ -91,6 +92,7 @@ impl Game {
 
     /// Borrow the current game and generate its legal moves once.
     pub fn decision(&mut self) -> Decision<'_> {
+        self.name_if_unnamed(); // so that `simulate_index` gives the child a path stamp from a name (plan 13)
         let moves = self.decision_moves();
         let stamp = self.state._stamp;
         Decision {

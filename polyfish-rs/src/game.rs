@@ -1,7 +1,8 @@
 // Modified in the mlhcorapi/Polyfish fork, 2026-12-16: play and simulate paths bump counters under the `op-counters` feature.
 // Modified 2026-12-17 (Polytopia-Bot plan amendment 14): the counter is a span, timed as self-time when profiling.
 // Modified 2026-12-20 (Polytopia-Bot plan 13, S1 and S2): state stamps (fresh on every change made here, restored by no
-// undo), `clone_for_mcts` restamps, and the kept-decision module.
+// undo), `clone_for_mcts` restamps, and the kept-decision module; `new`, `post_load` and `decision` name an unnamed
+// state.
 //! Main Game struct
 //!
 //! This is the primary interface for running the Polytopia simulation.
@@ -78,7 +79,9 @@ impl Game {
     pub fn new() -> Self {
         let mut state = GameState::default();
         state.initial_seed = state.settings.seed;
-        Self { state }
+        let mut game = Self { state };
+        game.restamp(); // a new state gets a name (plan 13)
+        game
     }
 
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
@@ -262,6 +265,9 @@ impl Game {
         // 5. Update scores (first time)
         sync_scores(&mut self.state);
         let _ = crate::settlement::record_observation(&mut self.state);
+
+        // 6. A loaded state is a new state: a fresh name (plan 13).
+        self.restamp();
     }
 
     /// Serialize game state to JSON
