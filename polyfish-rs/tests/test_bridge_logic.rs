@@ -145,6 +145,11 @@ mod tests {
         for i in [2, 7, 12, 17, 22] {
             state.tiles.get_mut(&i).unwrap().owner = 1;
         }
+        // Rules v123 (Polytopia-Bot plan 11, row E5): connections follow T3's model, in which a city's tile links
+        // through its City structure (a Village in Polyfish), as every city has in a game.
+        for i in [2, 22] {
+            create_structure(&mut state, i, StructureType::Village, 1);
+        }
 
         // Initially not connected
         polyfish::actions::connection::update_capital_connections(&mut state, 1);

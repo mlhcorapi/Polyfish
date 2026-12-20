@@ -56,7 +56,8 @@ fn unlocked_movements(state: &GameState, player: i32) -> u16 {
     let Some(tribe) = state.tribes.get(&player) else {
         return 0;
     };
-    let has = |t: TechnologyType| crate::settings::technology::has_technology(&tribe.tech_vanilla, t);
+    let has =
+        |t: TechnologyType| crate::settings::technology::has_technology(&tribe.tech_vanilla, t);
     let mut out = bits(&[Field, Forest, Ice, Wetland]);
     if has(TechnologyType::Fishing) {
         out |= bits(&[Water]);
@@ -79,7 +80,9 @@ fn can_embark(state: &GameState, player: i32) -> bool {
         tribe.tech_vanilla.iter().any(|tech| {
             let settings = crate::settings::technology::technology_setting(tech.tech_type);
             settings.unlocks_structure == Some(StructureType::Port)
-                || settings.unlocks_special_structures.contains(&StructureType::Port)
+                || settings
+                    .unlocks_special_structures
+                    .contains(&StructureType::Port)
         })
     })
 }
@@ -229,7 +232,11 @@ fn router_path(
         board.city(tile) || has(board.terrain[tile]) || (board.wetland[tile] && has(WETLAND))
     };
     let cost = |tile: usize| {
-        if board.road[tile] || board.structure[tile] == Some(StructureType::Bridge) || board.city(tile) || route[tile] {
+        if board.road[tile]
+            || board.structure[tile] == Some(StructureType::Bridge)
+            || board.city(tile)
+            || route[tile]
+        {
             5
         } else {
             10
@@ -314,7 +321,9 @@ fn routes(state: &GameState, board: &Board) -> Vec<bool> {
         if routers.is_empty() {
             continue;
         }
-        let cities: Vec<usize> = (0..n).filter(|&i| board.owner[i] == player && board.city(i)).collect();
+        let cities: Vec<usize> = (0..n)
+            .filter(|&i| board.owner[i] == player && board.city(i))
+            .collect();
         let moves = unlocked_movements(state, player);
         let embark = can_embark(state, player);
         for a in 0..routers.len() {
@@ -328,11 +337,17 @@ fn routes(state: &GameState, board: &Board) -> Vec<bool> {
                     continue;
                 }
                 let to_routes = board.route_data(dest).map_or(0, |d| d.0);
-                let allowed = if board.city(dest) { from_routes } else { from_routes & to_routes & moves };
+                let allowed = if board.city(dest) {
+                    from_routes
+                } else {
+                    from_routes & to_routes & moves
+                };
                 if allowed == 0 {
                     continue;
                 }
-                if let Some(path) = router_path(state, board, player, embark, origin, dest, range, allowed, &route) {
+                if let Some(path) = router_path(
+                    state, board, player, embark, origin, dest, range, allowed, &route,
+                ) {
                     for k in path {
                         route[k] = true;
                     }

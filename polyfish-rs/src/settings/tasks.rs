@@ -65,10 +65,13 @@ pub fn check_task_for(state: &GameState, player_id: crate::PlayerId, task_type: 
     match task_type {
         // Meditation, and 5 turns without an attack
         TaskType::Pacifist => {
-            has_technology(&tribe.tech_vanilla, TechnologyType::Meditation) && tribe.pacifist_turns >= 5
+            has_technology(&tribe.tech_vanilla, TechnologyType::Meditation)
+                && tribe.pacifist_turns >= 5
         }
         TaskType::Genius => knows_whole_tree(tribe),
-        TaskType::Wealth => has_technology(&tribe.tech_vanilla, TechnologyType::Trade) && tribe.stars >= 100,
+        TaskType::Wealth => {
+            has_technology(&tribe.tech_vanilla, TechnologyType::Trade) && tribe.stars >= 100
+        }
         TaskType::Explorer => {
             // Every corner explored by this player, in a game with fog
             let size = state.settings.size;
@@ -82,7 +85,14 @@ pub fn check_task_for(state: &GameState, player_id: crate::PlayerId, task_type: 
                 })
         }
         TaskType::Killer => tribe.kills >= 10,
-        TaskType::Network => tribe.cities.iter().filter(|c| c.connected_to_capital).count() >= 5,
+        TaskType::Network => {
+            tribe
+                .cities
+                .iter()
+                .filter(|c| c.connected_to_capital)
+                .count()
+                >= 5
+        }
         TaskType::Metropolis => tribe.cities.iter().any(|c| c.level >= 5),
         // Cymanti (phase 6): Rituals and 3 conversions
         TaskType::Converter => {

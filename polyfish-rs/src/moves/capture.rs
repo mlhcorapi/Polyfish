@@ -96,7 +96,9 @@ impl Move for CaptureMove {
                 if !homeless.is_empty() {
                     undos.push(Box::new(move |s: &mut crate::states::GameState| {
                         for (owner, i, home) in homeless {
-                            if let Some(u) = s.tribes.get_mut(&owner).and_then(|t| t.units.get_mut(i)) {
+                            if let Some(u) =
+                                s.tribes.get_mut(&owner).and_then(|t| t.units.get_mut(i))
+                            {
                                 u.home_coords = Some(home);
                             }
                         }

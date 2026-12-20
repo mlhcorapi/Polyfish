@@ -188,7 +188,10 @@ pub(super) fn generate_build_moves_with_occupancy(
         let mut pending_monument_structures = Vec::new();
         for task in crate::types::TaskType::iter() {
             let setting = get_task_setting(task);
-            if tribe.built_unique_improvements.contains(&setting.structure_type) {
+            if tribe
+                .built_unique_improvements
+                .contains(&setting.structure_type)
+            {
                 continue;
             }
             if tribe.earned_monuments.contains(&setting.structure_type) || check_task(state, task) {
@@ -248,7 +251,8 @@ pub(super) fn generate_build_moves_with_occupancy(
                         }
                     } else if tile.has_road
                         || crate::functions::is_city(state, idx)
-                        || existing_struct.is_some_and(|s| s.structure_type == StructureType::Village)
+                        || existing_struct
+                            .is_some_and(|s| s.structure_type == StructureType::Village)
                     {
                         // Rules v123 (plan 11, row B1): a village or city tile already has a road.
                         continue;

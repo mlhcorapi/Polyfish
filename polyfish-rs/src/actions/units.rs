@@ -1148,7 +1148,9 @@ pub fn attack_unit(
                     get_defense_bonus(state, adj_enemy),
                 );
                 let individual_splash_damage = adj_res.splash_damage;
-                if individual_splash_damage > 0.0 && !adj_enemy.effects.contains(&UnitEffect::Invisible) {
+                if individual_splash_damage > 0.0
+                    && !adj_enemy.effects.contains(&UnitEffect::Invisible)
+                {
                     pacifist_reset = true;
                 }
 

@@ -120,7 +120,10 @@ pub fn generate_economic_ability_moves(state: &GameState, moves: &mut Vec<Box<dy
                     let blocked = st_type == StructureType::Lighthouse
                         || (st_type == StructureType::Bridge
                             && functions::get_unit_at(state, tile_idx).is_some());
-                    if st_type != StructureType::Village && st_type != StructureType::Ruin && !blocked {
+                    if st_type != StructureType::Village
+                        && st_type != StructureType::Ruin
+                        && !blocked
+                    {
                         if is_cymanti && has_decompose {
                             // Prevent infinite decomposition queue
                             let already_queued = state._end_of_turn_queue.iter().any(|q| match q {
