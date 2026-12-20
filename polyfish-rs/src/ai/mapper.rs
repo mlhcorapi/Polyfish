@@ -432,8 +432,9 @@ mod tests {
         let techs = TechnologyType::iter()
             .filter(|&t| t != TechnologyType::Basic && t != TechnologyType::BeyondComprehension)
             .count();
+        // Rules v123 (plan 11, row M7): Disembark has no option slot (the block is full).
         let abilities = AbilityType::iter()
-            .filter(|&a| a != AbilityType::None)
+            .filter(|&a| a != AbilityType::None && a != AbilityType::Disembark)
             .count();
         let rewards = CityRewardType::iter()
             .filter(|&r| r != CityRewardType::None)
@@ -487,7 +488,7 @@ mod tests {
                 format!("{t:?}"),
             );
         }
-        for a in AbilityType::iter().filter(|&a| a != AbilityType::None) {
+        for a in AbilityType::iter().filter(|&a| a != AbilityType::None && a != AbilityType::Disembark) {
             claim(
                 DecomposedMapper::map_ability(a),
                 OFFSET_ABILITIES,
@@ -513,8 +514,9 @@ mod tests {
     #[test]
     fn ability_slots_follow_enum_iteration_order() {
         assert_eq!(DecomposedMapper::map_ability(AbilityType::None), None);
+        assert_eq!(DecomposedMapper::map_ability(AbilityType::Disembark), None);
         for (i, a) in AbilityType::iter()
-            .filter(|&a| a != AbilityType::None)
+            .filter(|&a| a != AbilityType::None && a != AbilityType::Disembark)
             .enumerate()
         {
             assert_eq!(

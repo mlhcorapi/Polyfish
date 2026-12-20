@@ -713,20 +713,25 @@ pub fn step_unit(
             }
         }
     }
-    // Hide logic
-    else if crate::functions::has_skill(
-        {
-            let tribe = state.tribes.get(&unit_owner).unwrap();
-            tribe.units.get(unit_idx).unwrap()
-        },
-        SkillType::Hide,
-    ) && !crate::functions::has_effect(
-        {
-            let tribe = state.tribes.get(&unit_owner).unwrap();
-            tribe.units.get(unit_idx).unwrap()
-        },
-        UnitEffect::Invisible,
-    ) {
+    // Hide logic. Rules v123 (Polytopia-Bot plan 11, phase 3, found by the rules gate): judged by the type after an
+    // embark or disembark, so a Cloak boarding as a Dinghy or a Dinghy landing as a Cloak hides too; a push does not hide
+    // (T3's `relocate_one`).
+    if !involuntary
+        && crate::functions::has_skill(
+            {
+                let tribe = state.tribes.get(&unit_owner).unwrap();
+                tribe.units.get(unit_idx).unwrap()
+            },
+            SkillType::Hide,
+        )
+        && !crate::functions::has_effect(
+            {
+                let tribe = state.tribes.get(&unit_owner).unwrap();
+                tribe.units.get(unit_idx).unwrap()
+            },
+            UnitEffect::Invisible,
+        )
+    {
         if let Some(tribe) = state.tribes.get_mut(&unit_owner) {
             if let Some(unit) = tribe.units.get_mut(unit_idx) {
                 should_remove_invis = true;
@@ -1419,7 +1424,7 @@ pub fn attack_unit(
                 .tribes
                 .get(&attacker_owner)
                 .and_then(|t| t.units.get(attacker_idx))
-                .map(|u| is_steppable_for_push(state, u, def_coords))
+                .map(|u| can_advance_onto(state, u, def_coords))
                 .unwrap_or(false);
 
             if can_step {
@@ -1628,6 +1633,60 @@ fn persist_has_target(state: &GameState, unit: &UnitState) -> bool {
                     && get_true_unit_at(state, t)
                         .is_some_and(|u| !u.effects.contains(&UnitEffect::Invisible)))
         })
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, phase 3, found by the rules gate): whether a unit that has killed its target
+/// may advance onto the target's tile, by the unit's allowed terrain (T3's `military::attack`, "get battle results"):
+/// a flyer anywhere; a boat onto a bridge, water, ocean with Sailing (or Algae), and land (a mountain with Climbing;
+/// a water-only unit only onto Flooded land or a village); a land unit onto field, forest and ice, a mountain with
+/// Climbing, and water or ocean only by a bridge, Algae, or its owner's own port when it can enter that water (Fishing
+/// for water, Sailing for ocean) and can embark. The gate found Polyfish letting a boat advance onto ocean without
+/// Sailing (three cases); the other terms follow T3's code and were not seen to differ.
+fn can_advance_onto(state: &GameState, unit: &UnitState, idx: i32) -> bool {
+    if get_true_unit_at(state, idx).is_some() {
+        return false;
+    }
+    let Some(tile) = state.tiles.get(&idx) else {
+        return false;
+    };
+    let settings = get_unit_setting(unit.unit_type);
+    if settings.skills.contains(&SkillType::Fly) {
+        return true;
+    }
+    let Some(tribe) = state.tribes.get(&unit.owner) else {
+        return false;
+    };
+    let unlocked = |terrain: TerrainType| {
+        tribe.tech_vanilla.iter().any(|t| {
+            crate::settings::technology::technology_setting(t.tech_type).unlocks_terrain == Some(terrain)
+        })
+    };
+    let structure = get_structure_type_at(state, idx);
+    let bridge = structure == Some(StructureType::Bridge);
+    if settings.skills.contains(&SkillType::Float) {
+        return bridge
+            || match tile.terrain_type {
+                TerrainType::Water => true,
+                TerrainType::Ocean => unlocked(TerrainType::Ocean) || tile.is_algae(),
+                _ if settings.skills.contains(&SkillType::Water) => {
+                    tile.is_flooded() || structure == Some(StructureType::Village)
+                }
+                TerrainType::Mountain => unlocked(TerrainType::Mountain),
+                _ => true,
+            };
+    }
+    match tile.terrain_type {
+        TerrainType::Mountain => unlocked(TerrainType::Mountain),
+        TerrainType::Water | TerrainType::Ocean => {
+            bridge
+                || tile.is_algae()
+                || (unlocked(tile.terrain_type)
+                    && structure == Some(StructureType::Port)
+                    && tile.owner == unit.owner
+                    && tribe.tribe_type != TribeType::Cymanti)
+        }
+        _ => true,
+    }
 }
 
 /// Heal a unit
