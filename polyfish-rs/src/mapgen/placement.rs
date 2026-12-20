@@ -12,6 +12,9 @@ pub enum MapgenProfile {
     DrylandsEdge,
     DrylandsSpacing,
     DenseDrylands,
+    /// Polytopia-Bot change (plan 14): a board from the game's own generator, made outside Polyfish and seated by
+    /// `mapgen::finish_board`. Its village rules are the game's: off the edge row, nothing within 2 tiles.
+    Game,
 }
 
 impl MapgenProfile {
@@ -31,7 +34,7 @@ impl MapgenProfile {
         let (x, y) = (index % width, index / width);
         let edge = x.min(y).min(width - 1 - x).min(width - 1 - y);
         match self {
-            Self::DrylandsEdge | Self::DenseDrylands => edge >= 1,
+            Self::DrylandsEdge | Self::DenseDrylands | Self::Game => edge >= 1,
             Self::Legacy | Self::DrylandsSpacing => edge >= 2 && edge != 3,
         }
     }
@@ -70,7 +73,8 @@ impl MapgenProfile {
             _ => (0.1380, 0.4624, 0.2658),
         };
         match self {
-            Self::Legacy => 0.1664,
+            // Game: not fitted to the game's maps; Legacy's rate.
+            Self::Legacy | Self::Game => 0.1664,
             Self::DrylandsEdge => edge,
             Self::DrylandsSpacing => spacing,
             Self::DenseDrylands => dense,

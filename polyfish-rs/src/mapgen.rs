@@ -6,6 +6,7 @@ use crate::types::{MapSize, MapType, ResourceType, TribeType};
 
 mod board;
 mod capital_geometry;
+mod external;
 mod final_structure_frame;
 mod placement;
 mod players;
@@ -15,6 +16,7 @@ mod resource_probability;
 mod start_board;
 mod v2;
 
+pub use external::finish_board;
 pub use placement::{MapgenProfile, village_terrain_allows};
 pub(crate) use v2::offshore_site;
 use quadrants::quadrants_per_side;
