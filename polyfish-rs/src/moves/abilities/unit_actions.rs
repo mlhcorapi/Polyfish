@@ -33,6 +33,11 @@ pub fn generate_unit_action_moves_for_unit(
         }
     }
 
+    // Rules v123 (Polytopia-Bot plan 11, row M7): disembark in place, whether or not the boat has moved or attacked.
+    if super::disembark::can_disembark(state, unit) {
+        moves.push(Box::new(DisembarkMove::new(idx)));
+    }
+
     if unit.moved || unit.attacked {
         return;
     }

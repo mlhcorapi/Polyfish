@@ -188,6 +188,9 @@ const fn ability_slot(a: AbilityType) -> Option<usize> {
         AbilityType::PeaceTreaty => 18,
         AbilityType::DestroyEmbassy => 19,
         AbilityType::EnchantAnimal => 20,
+        // Rules v123 (Polytopia-Bot plan 11, row M7): no slot. The ability block is full, and growing it is a
+        // checkpoint migration; the network scores this move by its type and tiles alone.
+        AbilityType::Disembark => return None,
     })
 }
 

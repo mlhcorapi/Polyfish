@@ -511,6 +511,9 @@ pub enum AbilityType {
     PeaceTreaty = 21,
     DestroyEmbassy = 22,
     EnchantAnimal = 23,
+    /// Rules v123 (Polytopia-Bot plan 11, row M7): a boat on a bridge or wetland lands its passenger in place. The
+    /// mlhcorapi fork's own number (T3 calls it ability 23).
+    Disembark = 24,
 }
 
 impl From<i32> for AbilityType {
