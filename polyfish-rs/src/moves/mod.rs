@@ -231,6 +231,10 @@ pub fn generate_legal_moves(state: &GameState) -> Vec<Box<dyn Move>> {
     // if let Some(tribe) = state.tribes.get(&pov_id) {
     //     println!("🐛 Player {} has {} stars", pov_id, tribe.stars);
     // }
+    // Rules v123 (Polytopia-Bot plan 11, row D2): a waiting peace offer is answered before anything else, rewards too.
+    if crate::moves::abilities::diplomacy::generate_peace_answers(state, &mut moves) {
+        return moves;
+    }
     crate::moves::reward::generate_reward_moves(state, &mut moves);
     if !moves.is_empty() {
         return moves;
@@ -326,8 +330,16 @@ fn generate_capture_moves(state: &GameState, unit: &UnitState, moves: &mut Vec<B
             StructureType::Village => {
                 let tile = state.tiles.get(&idx);
                 let tile_owner = tile.map(|t| t.owner);
-                // Village is capturable if it has no owner or is owned by an enemy
-                if tile_owner.is_none() || tile_owner != Some(unit.owner) {
+                // Village is capturable if it has no owner or is owned by an enemy. Rules v123 (Polytopia-Bot plan 11,
+                // row D5): not a protected player's city (T3's `capture`).
+                if tile_owner.is_none()
+                    || (tile_owner != Some(unit.owner)
+                        && !crate::functions::is_protected(
+                            state,
+                            unit.owner,
+                            tile_owner.unwrap_or(0),
+                        ))
+                {
                     moves.push(Box::new(CaptureMove::new(idx)));
                 }
             }
@@ -485,9 +497,8 @@ fn hidden_from(state: &GameState, unit: &UnitState, viewer: PlayerId) -> bool {
 }
 
 /// Rules v123 (Polytopia-Bot plan 11, row M4): an Infiltrate unit (a Cloak or Dinghy) never ends its move on an
-/// opponent's city, and no unit ends it on the city of a peace partner (T3's `kernels::reach`, "is allowed to finish
-/// on tile"). T3 also refuses the city of a player whose peace was just broken; Polyfish has no such cool-down until
-/// row D4.
+/// opponent's city, and no unit ends it on the city of a peace partner, or of a player in the cool-down after a broken
+/// peace (row D4) (T3's `kernels::reach`, "is allowed to finish on tile").
 fn may_finish_on(state: &GameState, owner: PlayerId, infiltrate: bool, idx: i32) -> bool {
     if crate::functions::get_city_at(state, idx).is_none() {
         return true;
@@ -495,7 +506,7 @@ fn may_finish_on(state: &GameState, owner: PlayerId, infiltrate: bool, idx: i32)
     let city_owner = state.tiles.get(&idx).map_or(0, |t| t.owner);
     city_owner == 0
         || city_owner == owner
-        || (!infiltrate && !crate::functions::is_at_peace(state, owner, city_owner))
+        || (!infiltrate && !crate::functions::is_protected(state, owner, city_owner))
 }
 
 /// Rules v123 (Polytopia-Bot plan 11, row M5): without water movement (Fishing), a bridge cannot be entered across
@@ -746,7 +757,9 @@ fn path_step_cost(state: &GameState, unit: &UnitState, aquatic: bool, fly: bool,
         return 1000;
     };
     let creep = settings.skills.contains(&SkillType::Creep);
-    let own_port = get_structure_type_at(state, to) == Some(StructureType::Port) && tile.owner == unit.owner;
+    // Rules v123 (Polytopia-Bot plan 11, row D5): a peace partner's Port serves as the mover's own.
+    let own_port = get_structure_type_at(state, to) == Some(StructureType::Port)
+        && crate::functions::port_serves(state, tile.owner, unit.owner);
     if !aquatic && !fly && own_port {
         return 1000;
     }
@@ -955,8 +968,9 @@ fn is_terminal(
     }
 
     // Embark (Land unit to Port)
+    // Rules v123 (Polytopia-Bot plan 11, row D5): a peace partner's Port serves as the mover's own.
     let is_port = get_structure_type_at(state, tile_idx) == Some(StructureType::Port)
-        && tile.owner == unit.owner;
+        && crate::functions::port_serves(state, tile.owner, unit.owner);
 
     // "Most land units moving into a Port... unable to perform actions... applied to land units"
     // Exceptions: Water, Amphibious, Flying.
@@ -1096,9 +1110,15 @@ fn generate_attack_moves(
 
     if crate::functions::has_skill(unit, SkillType::Infiltrate) {
         for target_idx in get_adjacent_indices(state, from_idx, 1) {
+            // Rules v123 (Polytopia-Bot plan 11, row C3): not a peace partner's city, and not a rioting one (T3's
+            // `military::attack_targets`).
+            let city = crate::functions::get_city_at(state, target_idx);
             if explored(target_idx)
                 && crate::functions::is_enemy_city(state, target_idx, unit.owner)
                 && !crate::functions::is_under_siege(state, target_idx)
+                && city.is_some_and(|c| {
+                    !c.riot && !crate::functions::is_protected(state, unit.owner, c.owner)
+                })
             {
                 moves.push(Box::new(AttackMove::new(from_idx, target_idx)));
             }
@@ -1116,7 +1136,8 @@ fn generate_attack_moves(
                 continue;
             }
             if let Some(enemy) = occupied.enemy_at(state, target_idx, unit.owner) {
-                if !crate::functions::is_at_peace(state, unit.owner, enemy.owner) {
+                // Rules v123 (Polytopia-Bot plan 11, row D5): no attack on a player in a cool-down either.
+                if !crate::functions::is_protected(state, unit.owner, enemy.owner) {
                     moves.push(Box::new(AttackMove::new(from_idx, target_idx)));
                 }
             }
@@ -1183,7 +1204,8 @@ fn is_steppable(
             // Pass
         } else if let Some(structure) = get_structure_at(state, idx) {
             if structure.structure_type == StructureType::Port {
-                return tile.owner == unit.owner;
+                // Rules v123 (Polytopia-Bot plan 11, row D5): a peace partner's Port serves as the mover's own.
+                return crate::functions::port_serves(state, tile.owner, unit.owner);
             }
         }
     }

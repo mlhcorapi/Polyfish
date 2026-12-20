@@ -261,6 +261,57 @@ pub fn sync_production_levels(state: &mut GameState) -> UndoCallback {
     })
 }
 
+/// The population each tile's structure gives its city as things stand (T3's `structures::population_contribution`):
+/// a Windmill, Sawmill or Forge gives its population once per same-owner neighbour that feeds it, any other structure
+/// its population once.
+pub fn population_contribution(state: &GameState) -> std::collections::BTreeMap<i32, i32> {
+    use crate::functions::production_level;
+    let mut out = std::collections::BTreeMap::new();
+    for (&idx, structure) in state.structures.iter() {
+        let Some(structure) = structure else { continue };
+        let settings = get_structure_setting(structure.structure_type);
+        if settings.reward_pop == 0 {
+            continue;
+        }
+        let times = if settings.adjacent_types.is_empty() {
+            1
+        } else {
+            production_level(state, idx).unwrap_or(0)
+        };
+        out.insert(idx, settings.reward_pop * times);
+    }
+    out
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, phase 4, found by the rules gate): after a capture, every city gains or loses the
+/// population its structures' contributions changed by since `before` (tiles whose city has the tile's owner only),
+/// and the levels are stored (T3's `structures::adjust_building_population`, which the game's capture runs).
+pub fn adjust_building_population(
+    state: &mut GameState,
+    before: &std::collections::BTreeMap<i32, i32>,
+) -> UndoCallback {
+    let after = population_contribution(state);
+    let tiles: std::collections::BTreeSet<i32> = before.keys().chain(after.keys()).copied().collect();
+    let mut amount: std::collections::BTreeMap<i32, i32> = std::collections::BTreeMap::new();
+    for idx in tiles {
+        let delta = after.get(&idx).copied().unwrap_or(0) - before.get(&idx).copied().unwrap_or(0);
+        if delta == 0 {
+            continue;
+        }
+        let tile_owner = state.tiles.get(&idx).map_or(0, |t| t.owner);
+        if let Some(city) = get_city_owning_tile(state, idx).filter(|c| c.owner == tile_owner) {
+            *amount.entry(city.idx).or_insert(0) += delta;
+        }
+    }
+    let mut undos = vec![sync_production_levels(state)];
+    for (city, delta) in amount {
+        if delta != 0 {
+            undos.push(crate::actions::city::add_population(state, city, delta));
+        }
+    }
+    chain_undos(undos)
+}
+
 /// Rules v123 (Polytopia-Bot plan 11, rows B13 and B14): at the start of `owner`'s turn, after its income, every
 /// Windmill, Sawmill, Forge and Market on its tiles moves its stored level one step at a time to what its neighbours
 /// give now, each step changing its city's population by the structure's population (T3's
@@ -561,6 +612,7 @@ pub fn capture_ruin(
                     owner: pov_id,
                     rewards: vec![CityRewardType::CityWall],
                     _territory: territory.clone(),
+                    riot: false,
                 };
                 let city_score = crate::score::get_city_transfer_score(&city);
                 if let Some(tribe) = state.tribes.get_mut(&pov_id) {
@@ -794,6 +846,7 @@ pub fn capture_ruin(
                 owner: pov_id,
                 rewards: vec![CityRewardType::CityWall], // Grant City Walls
                 _territory: territory.clone(),
+                riot: false,
             };
 
             // 3. Add to tribe

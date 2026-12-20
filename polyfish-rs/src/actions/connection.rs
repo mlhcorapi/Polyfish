@@ -383,6 +383,16 @@ fn reachable(state: &GameState, board: &Board, route: &[bool], capital: usize) -
     reached
 }
 
+/// The tile of `tribe_id`'s capital and whether its connection reaches `target` (T3's `structures::reachable`); None
+/// while the tribe does not hold its capital.
+pub fn capital_reach(state: &GameState, tribe_id: i32, target: i32) -> Option<(i32, bool)> {
+    let capital = get_capital_city(state, tribe_id)?.idx;
+    let board = Board::read(state);
+    let route = routes(state, &board);
+    let reached = reachable(state, &board, &route, capital as usize);
+    Some((capital, reached.get(target as usize).copied().unwrap_or(false)))
+}
+
 /// Update capital connections for a tribe (T3's `structures::connections`): each of its cities other than the
 /// capital is connected when the capital's connection reaches it; a change gives or takes 1 population to the city
 /// and to the capital.

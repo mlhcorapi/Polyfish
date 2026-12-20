@@ -4,6 +4,7 @@
 
 pub mod city;
 pub mod connection;
+pub mod diplomacy;
 pub mod discovery;
 pub mod resource;
 pub mod structure;
@@ -387,59 +388,75 @@ pub fn try_discover_other_tribes(state: &mut GameState) -> UndoCallback {
     seen.dedup();
 
     for enemy_owner in seen {
-        {
-            // Check if we already know this tribe
-            let already_known = state
-                .tribes
-                .get(&pov_id)
-                .map(|t| t.known_players.contains(&enemy_owner))
-                .unwrap_or(true);
+        undos.push(meet_tribe(state, pov_id, enemy_owner));
+    }
 
-            if !already_known {
-                // Discover and get stars
-                // Star exchange based on MET tribe's score
-                let stars = crate::functions::get_star_exchange(state, enemy_owner);
+    chain_undos(undos)
+}
 
-                undos.push(gain_stars(state, stars));
+/// `who` meets `other`, if it has not yet: it gains the star exchange for meeting `other` and records the meeting.
+/// Rules v123 (Polytopia-Bot plan 11, row D3): split out of [`try_discover_other_tribes`] so that the host of a new
+/// embassy, who is not the mover, can meet its builder (T3's `core::meet_pair`).
+pub fn meet_tribe(state: &mut GameState, who: PlayerId, other: PlayerId) -> UndoCallback {
+    let already_known = state
+        .tribes
+        .get(&who)
+        .map(|t| t.known_players.contains(&other))
+        .unwrap_or(true);
+    if already_known || who == other {
+        return noop_undo();
+    }
+    let mut undos: Vec<UndoCallback> = Vec::new();
 
-                if state.settings._verbose {
-                    if let Some(enemy_tribe) = state.tribes.get(&enemy_owner) {
-                        state._messages.push(format!(
-                            "Met the {:?}! ({}+ Stars) 🤝",
-                            enemy_tribe.tribe_type, stars
-                        ));
-                    } else {
-                        state
-                            ._messages
-                            .push(format!("Met a new tribe! ({}+ Stars) 🤝", stars));
-                    }
+    // Star exchange based on the MET tribe's score
+    let stars = crate::functions::get_star_exchange(state, other);
+    if stars != 0 {
+        if let Some(tribe) = state.tribes.get_mut(&who) {
+            let old_stars = tribe.stars;
+            tribe.stars += stars;
+            undos.push(Box::new(move |s| {
+                if let Some(t) = s.tribes.get_mut(&who) {
+                    t.stars = old_stars;
                 }
+            }));
+        }
+    }
 
-                if let Some(tribe) = state.tribes.get_mut(&pov_id) {
-                    tribe.known_players.insert(enemy_owner);
+    if state.settings._verbose && who == state.settings.current_player_turn_id {
+        if let Some(enemy_tribe) = state.tribes.get(&other) {
+            state._messages.push(format!(
+                "Met the {:?}! ({}+ Stars) 🤝",
+                enemy_tribe.tribe_type, stars
+            ));
+        } else {
+            state
+                ._messages
+                .push(format!("Met a new tribe! ({}+ Stars) 🤝", stars));
+        }
+    }
 
-                    // Diplomacy Metadata: Record first meeting turn
-                    let current_turn = state.settings.turn;
-                    let relation_existed = tribe.relations.contains_key(&enemy_owner);
-                    let relation = tribe.relations.entry(enemy_owner).or_default();
-                    let old_first_meet = relation.first_meet;
-                    relation.first_meet = current_turn;
+    if let Some(tribe) = state.tribes.get_mut(&who) {
+        tribe.known_players.insert(other);
 
-                    undos.push(Box::new(move |s| {
-                        if let Some(t) = s.tribes.get_mut(&pov_id) {
-                            t.known_players.remove(&enemy_owner);
-                            if relation_existed {
-                                if let Some(r) = t.relations.get_mut(&enemy_owner) {
-                                    r.first_meet = old_first_meet;
-                                }
-                            } else {
-                                t.relations.shift_remove(&enemy_owner);
-                            }
-                        }
-                    }));
+        // Diplomacy Metadata: Record first meeting turn
+        let current_turn = state.settings.turn;
+        let relation_existed = tribe.relations.contains_key(&other);
+        let relation = tribe.relations.entry(other).or_default();
+        let old_first_meet = relation.first_meet;
+        relation.first_meet = current_turn;
+
+        undos.push(Box::new(move |s| {
+            if let Some(t) = s.tribes.get_mut(&who) {
+                t.known_players.remove(&other);
+                if relation_existed {
+                    if let Some(r) = t.relations.get_mut(&other) {
+                        r.first_meet = old_first_meet;
+                    }
+                } else {
+                    t.relations.shift_remove(&other);
                 }
             }
-        }
+        }));
     }
 
     chain_undos(undos)
@@ -477,9 +494,13 @@ pub fn freeze_area(
             }
         }
 
-        // Freeze enemy units
-        if let Some(enemy) = get_enemy_at(state, idx, freezer_owner) {
+        // Freeze enemy units. Rules v123 (Polytopia-Bot plan 11, rows D3 and D5): not a player in a cool-down, and
+        // freezing a unit is a hostile action against its owner (T3's `polaris::freeze_unit`).
+        if let Some(enemy) = get_enemy_at(state, idx, freezer_owner)
+            .filter(|u| !crate::functions::is_protected(state, freezer_owner, u.owner))
+        {
             let enemy_owner = enemy.owner;
+            undos.push(crate::actions::diplomacy::hostile(state, enemy_owner));
             // Find unit index
             if let Some(tribe) = state.tribes.get(&enemy_owner) {
                 for (unit_idx, unit) in tribe.units.iter().enumerate() {
@@ -924,9 +945,8 @@ pub fn process_end_turn_effects(state: &mut GameState, _player_id: PlayerId) -> 
             .collect();
 
         for (unit_idx, tile_idx) in idle_units {
-            let in_territory =
-                crate::functions::is_in_own_territory(state, tile_idx, active_player);
-            let amount = if in_territory { 4.0 } else { 2.0 };
+            // Rules v123 (Polytopia-Bot plan 11, row D5): a peace partner's territory heals as the unit's own.
+            let amount = crate::functions::recover_amount(state, tile_idx, active_player);
             undos.push(crate::actions::units::heal_unit(
                 state,
                 active_player,

@@ -29,6 +29,60 @@ impl Move for AttackMove {
         state: &mut GameState,
         _: crate::moves::MoveExecution,
     ) -> Result<MoveResult, String> {
+        // Rules v123 (Polytopia-Bot plan 11, row D3): the attack is a hostile action against its victim, read before the
+        // attack changes the board (T3's `core::step`): the target tile's owner for an Infiltrate attacker, else the
+        // target unit's owner unless it is protected (row D5).
+        let mover = state.settings.current_player_turn_id;
+        let victim = {
+            let infiltrate =
+                crate::functions::get_unit_at(state, self.src_index).is_some_and(|u| {
+                    crate::functions::has_skill(u, crate::types::SkillType::Infiltrate)
+                });
+            let tile = state.tiles.get(&self.target_index);
+            if infiltrate {
+                tile.map_or(0, |t| t.owner)
+            } else {
+                let owner = tile.and_then(|t| t._unit_owner_id).unwrap_or(0);
+                if crate::functions::is_protected(state, mover, owner) {
+                    0
+                } else {
+                    owner
+                }
+            }
+        };
+        let result = self.execute_attack(state)?;
+        let hostile = crate::actions::diplomacy::hostile(state, victim);
+        Ok(MoveResult {
+            undo: crate::actions::chain_undos(vec![result.undo, hostile]),
+            rewards: result.rewards,
+        })
+    }
+
+    fn describe(&self, _state: &GameState) -> String {
+        format!("Attack: {} -> {}", self.src_index, self.target_index)
+    }
+
+    fn serialize(&self) -> serde_json::Value {
+        serde_json::json!({
+            "moveType": MoveType::Attack,
+            "src": self.src_index,
+            "target": self.target_index,
+        })
+    }
+
+    #[inline]
+    fn source_idx(&self) -> Result<usize, String> {
+        Ok(self.src_index as usize)
+    }
+
+    #[inline]
+    fn target_idx(&self) -> Result<usize, String> {
+        Ok(self.target_index as usize)
+    }
+}
+
+impl AttackMove {
+    fn execute_attack(&self, state: &mut GameState) -> Result<MoveResult, String> {
         // Find attacker
         let (attacker_owner, attacker_idx) = {
             let tile = state
@@ -44,6 +98,30 @@ impl Move for AttackMove {
                 .ok_or("Unit not found in tribe")?;
             (owner, idx)
         };
+
+        // Rules v123 (Polytopia-Bot plan 11, row C3): a Cloak or Dinghy attacking another player's city infiltrates it,
+        // whether or not a unit stands there (T3's `core::step` sends every Infiltrate attack to `infiltration`). The
+        // Moth (Cymanti) keeps its own path until the special tribes' phase.
+        {
+            let attacker = &state.tribes[&attacker_owner].units[attacker_idx];
+            let infiltrator =
+                crate::functions::has_skill(attacker, crate::types::SkillType::Infiltrate)
+                    && attacker.unit_type != crate::types::UnitType::Moth;
+            let city_owner =
+                crate::functions::get_city_at(state, self.target_index).map(|c| c.owner);
+            if infiltrator && city_owner.is_some_and(|o| o != attacker_owner) {
+                let undo = crate::actions::units::infiltrate_city(
+                    state,
+                    attacker_owner,
+                    attacker_idx,
+                    self.target_index,
+                );
+                return Ok(MoveResult {
+                    undo,
+                    rewards: None,
+                });
+            }
+        }
 
         // Find defender (Unit or City for Infiltration)
         let (defender_owner, defender_idx) = {
@@ -95,8 +173,8 @@ impl Move for AttackMove {
             }
         };
 
-        // Peace check
-        if crate::functions::is_at_peace(state, attacker_owner, defender_owner) {
+        // Peace check. Rules v123 (Polytopia-Bot plan 11, row D5): the cool-down after a broken peace protects too.
+        if crate::functions::is_protected(state, attacker_owner, defender_owner) {
             return Err(
                 "Cannot attack a tribe you are at peace with. Break peace first.".to_string(),
             );
@@ -135,27 +213,5 @@ impl Move for AttackMove {
             undo: attack_undo,
             rewards: None,
         })
-    }
-
-    fn describe(&self, _state: &GameState) -> String {
-        format!("Attack: {} -> {}", self.src_index, self.target_index)
-    }
-
-    fn serialize(&self) -> serde_json::Value {
-        serde_json::json!({
-            "moveType": MoveType::Attack,
-            "src": self.src_index,
-            "target": self.target_index,
-        })
-    }
-
-    #[inline]
-    fn source_idx(&self) -> Result<usize, String> {
-        Ok(self.src_index as usize)
-    }
-
-    #[inline]
-    fn target_idx(&self) -> Result<usize, String> {
-        Ok(self.target_index as usize)
     }
 }

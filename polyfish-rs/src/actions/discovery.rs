@@ -55,6 +55,18 @@ pub fn capital_vision(state: &mut GameState) -> UndoCallback {
     explore(state, pov_id, None, Some(capitals), false)
 }
 
+/// Explore `tiles` for `tribe_id`, who need not be the mover, without the meeting check (T3's `economy::discover`).
+/// Rules v123 (Polytopia-Bot plan 11, row D3): an embassy explores around the host's capital for its builder, and the
+/// builder's capital for a host with Diplomacy.
+pub fn explore_for(state: &mut GameState, tribe_id: PlayerId, mut tiles: Vec<i32>) -> UndoCallback {
+    if !state.settings._fow || tiles.is_empty() {
+        return Box::new(|_| {});
+    }
+    tiles.sort_unstable();
+    tiles.dedup();
+    explore(state, tribe_id, None, Some(tiles), false)
+}
+
 fn explore(
     state: &mut GameState,
     tribe_id: PlayerId,

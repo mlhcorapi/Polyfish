@@ -490,8 +490,9 @@ pub fn get_defense_bonus(state: &GameState, unit: &UnitState) -> f32 {
 /// the city's income (it was a visible enemy only), and neither that nor negative progress touches the markets, which
 /// are no longer part of the city's income.
 pub fn get_city_production(state: &GameState, city: &CityState) -> i32 {
-    // Any other player's unit on the city stops its work (T3's `structures::income`; riots: Polyfish has none)
-    if get_true_unit_at(state, city.idx).is_some_and(|u| u.owner != city.owner) {
+    // Any other player's unit on the city stops its work (T3's `structures::income`), and so does a riot (rules v123,
+    // Polytopia-Bot plan 11, row C3)
+    if city.riot || get_true_unit_at(state, city.idx).is_some_and(|u| u.owner != city.owner) {
         return 0;
     }
 
@@ -500,6 +501,14 @@ pub fn get_city_production(state: &GameState, city: &CityState) -> i32 {
     if let Some(tile) = state.tiles.get(&city.idx) {
         if tile.capital_of == city.owner && tile.capital_of != 0 {
             prod += 1;
+            // Rules v123 (Polytopia-Bot plan 11, row D6): the host's share of every embassy with it is part of its own
+            // capital's work, so a siege, a riot and negative progress cut it too (T3's `structures::income`).
+            prod += state
+                .tribes
+                .keys()
+                .filter(|&&builder| builder != city.owner)
+                .map(|&builder| embassy_pay(state, builder, city.owner))
+                .sum::<i32>();
         }
     }
 
@@ -563,10 +572,19 @@ pub fn get_city_production(state: &GameState, city: &CityState) -> i32 {
 
 /// Get total production for a list of cities: their own income plus the markets of their owner.
 pub fn get_total_production(state: &GameState, cities: &[CityState]) -> i32 {
-    let markets = cities
-        .first()
-        .map_or(0, |c| get_market_income(state, c.owner));
-    cities.iter().map(|c| get_city_production(state, c)).sum::<i32>() + markets
+    // Rules v123 (Polytopia-Bot plan 11, row D6): the owner's embassies pay it on their own.
+    let (markets, embassies) = cities.first().map_or((0, 0), |c| {
+        (
+            get_market_income(state, c.owner),
+            get_embassy_income(state, c.owner),
+        )
+    });
+    cities
+        .iter()
+        .map(|c| get_city_production(state, c))
+        .sum::<i32>()
+        + markets
+        + embassies
 }
 
 /// Rules v123 (Polytopia-Bot plan 11, row B13): every Market on a tile `owner` owns pays its level in stars, on its own:
@@ -655,6 +673,122 @@ pub fn is_at_peace(state: &GameState, tribe_a: PlayerId, tribe_b: PlayerId) -> b
     false
 }
 
+/// The health `owner`'s unit on tile `idx` recovers (Recover, or resting through a turn): 4 in its own territory or,
+/// rules v123 (Polytopia-Bot plan 11, row D5, found by the rules gate with peace offers on), a peace partner's, else 2
+/// (T3's `core::recover` and the end of turn's "get heal amount").
+pub fn recover_amount(state: &GameState, idx: i32, owner: PlayerId) -> f32 {
+    let territory_owner = state.tiles.get(&idx).map_or(0, |t| t.owner);
+    let friendly = territory_owner == owner
+        || (territory_owner > 0 && is_at_peace(state, owner, territory_owner));
+    if friendly { 4.0 } else { 2.0 }
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, row D5, found by the rules gate with peace offers on): a Port on a tile owned by
+/// `tile_owner` lets `unit_owner`'s land units embark there: its own, or a peace partner's when `unit_owner` can embark
+/// (Fishing; never Cymanti), as T3's `kernels::movement_flags` (`MV_OWN_PORT`). Pushes and advances after a kill still
+/// need the mover's own Port (T3's `push_step` and battle results).
+pub fn port_serves(state: &GameState, tile_owner: PlayerId, unit_owner: PlayerId) -> bool {
+    if tile_owner == unit_owner {
+        return true;
+    }
+    if tile_owner <= 0 || !is_at_peace(state, unit_owner, tile_owner) {
+        return false;
+    }
+    state.tribes.get(&unit_owner).is_some_and(|tribe| {
+        let fishing = crate::settings::technology::resolve_tech_for_tribe(
+            TechnologyType::Fishing,
+            tribe.tribe_type,
+        );
+        tribe.tribe_type != TribeType::Cymanti && has_technology(&tribe.tech_vanilla, fishing)
+    })
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, row D4): `tribe_a`'s relation to `tribe_b` is in the cool-down after a broken
+/// peace (T3's `truce_breaker`).
+pub fn is_in_cool_down(state: &GameState, tribe_a: PlayerId, tribe_b: PlayerId) -> bool {
+    state
+        .tribes
+        .get(&tribe_a)
+        .and_then(|t| t.relations.get(&tribe_b))
+        .is_some_and(|r| r.truce_breaker != 0)
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, row D5): `other`'s units and cities are out of reach of `owner`'s hostile actions
+/// (attacks, captures, infiltration, area damage, freezing, explosions): they are `owner`'s own, or a peace partner's, or
+/// in the cool-down after a broken peace (T3's `diplomacy::protected`). Peace alone, without the cool-down, still governs
+/// roads, ports, connections and hidden units ([`is_at_peace`]).
+pub fn is_protected(state: &GameState, owner: PlayerId, other: PlayerId) -> bool {
+    other > 0
+        && (owner == other
+            || is_at_peace(state, owner, other)
+            || is_in_cool_down(state, owner, other))
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, rows D3 and D6): `a` and `b` are at war: not at peace, and one of them made a
+/// hostile action against the other in the current turn, or in the previous turn while the mover has not yet passed the
+/// attacker's place in the turn order (T3's `diplomacy::at_war`: from the attack through the start of the attacker's
+/// next turn).
+pub fn is_at_war(state: &GameState, a: PlayerId, b: PlayerId) -> bool {
+    if is_at_peace(state, a, b) {
+        return false;
+    }
+    let turn = state.settings.turn;
+    let mover = state.settings.current_player_turn_id;
+    let hostile = |attacker: PlayerId, victim: PlayerId| {
+        state
+            .tribes
+            .get(&attacker)
+            .and_then(|t| t.relations.get(&victim))
+            .and_then(|r| r.last_hostile_turn)
+            .is_some_and(|at| turn == at || (turn == at + 1 && mover <= attacker))
+    };
+    hostile(a, b) || hostile(b, a)
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, row D3): whether `builder` has an embassy with `host`.
+pub fn has_embassy(state: &GameState, builder: PlayerId, host: PlayerId) -> bool {
+    state
+        .tribes
+        .get(&builder)
+        .and_then(|t| t.relations.get(&host))
+        .is_some_and(|r| r.embassy_level > 0)
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, row D6): what `builder`'s embassy with `host` pays each of them per turn: 2 stars,
+/// 4 at peace, nothing while the two are at war or without the embassy (T3's `structures::income`, "get income from
+/// embassy").
+pub fn embassy_pay(state: &GameState, builder: PlayerId, host: PlayerId) -> i32 {
+    if !has_embassy(state, builder, host) || is_at_war(state, builder, host) {
+        return 0;
+    }
+    if is_at_peace(state, builder, host) {
+        4
+    } else {
+        2
+    }
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, row D6): the builder's share of its embassies: each pays from its host's own
+/// capital while the host holds it and no other player's unit stands on it (T3's `structures::income`).
+pub fn get_embassy_income(state: &GameState, builder: PlayerId) -> i32 {
+    let Some(tribe) = state.tribes.get(&builder) else {
+        return 0;
+    };
+    tribe
+        .relations
+        .iter()
+        .filter(|(_, r)| r.embassy_level > 0)
+        .map(|(&host, _)| host)
+        .filter(|&host| {
+            host != builder
+                && get_capital_city(state, host).is_some_and(|c| {
+                    !get_true_unit_at(state, c.idx).is_some_and(|u| u.owner != host)
+                })
+        })
+        .map(|host| embassy_pay(state, builder, host))
+        .sum()
+}
+
 /// Check if a city is under siege (has enemy unit on its center)
 pub fn is_under_siege(state: &GameState, city_idx: i32) -> bool {
     if let Some(tile) = state.tiles.get(&city_idx) {
@@ -739,33 +873,12 @@ pub fn get_capital_city(state: &GameState, player_id: PlayerId) -> Option<&CityS
     })
 }
 
-/// Get the "best" capital for a tribe.
-/// Priority: Original capital > Highest level city that is a capital.
+/// Get the "best" capital for a tribe: its own original capital while it holds it, else its city with the lowest
+/// tile index. Rules v123 (Polytopia-Bot plan 11, row C1): a captured capital stays its original owner's, so another
+/// player's capital is never this tribe's (T3's `structures::current_capital`, "get current capital coordinates").
 pub fn get_best_capital(state: &GameState, player_id: PlayerId) -> Option<&CityState> {
     let tribe = state.tribes.get(&player_id)?;
-
-    // 1. Try to find the original capital
-    if let Some(orig) = get_capital_city(state, player_id) {
-        return Some(orig);
-    }
-
-    // 2. Otherwise, the highest-level city that is currently a capital. Unreachable for
-    // engine-generated states: capture rewrites `capital_of` to the capturer, so every
-    // owned capital already matches step 1 (which therefore returns *a* capital, not
-    // necessarily the original). It only fires on loaded states if the mod/reader keeps
-    // the ORIGINAL owner's id in `capitalOf` — capture a capital with polyfish-mod
-    // attached and read that field; if it keeps the original id, step 1 is the bug.
-    tribe
-        .cities
-        .iter()
-        .filter(|c| {
-            state
-                .tiles
-                .get(&c.idx)
-                .map(|t| t.capital_of != 0)
-                .unwrap_or(false)
-        })
-        .max_by_key(|c| c.level)
+    get_capital_city(state, player_id).or_else(|| tribe.cities.iter().min_by_key(|c| c.idx))
 }
 
 /// Get the number of units in a city
@@ -842,6 +955,16 @@ pub fn calculate_pushable_position(state: &GameState, unit: &UnitState) -> Optio
 pub fn is_steppable_for_push(state: &GameState, unit: &UnitState, idx: i32) -> bool {
     // Every occupant blocks the push, including unseen units.
     if get_true_unit_at(state, idx).is_some() {
+        return false;
+    }
+
+    // Rules v123 (Polytopia-Bot plan 11, row D5): never onto the city of a peace partner or of a player in a cool-down,
+    // and an Infiltrate unit never onto another player's city (T3's `military::push_step`).
+    if let Some(city) = get_city_at(state, idx)
+        && city.owner != 0
+        && city.owner != unit.owner
+        && (is_protected(state, unit.owner, city.owner) || has_skill(unit, SkillType::Infiltrate))
+    {
         return false;
     }
 

@@ -268,6 +268,10 @@ pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback
     let mut undos: Vec<UndoCallback> = Vec::new();
     let tile_owner = state.tiles.get(&tile_idx).map(|t| t.owner).unwrap_or(0);
 
+    // Rules v123 (Polytopia-Bot plan 11, phase 4): the structures' population before the capture, for
+    // `adjust_building_population` after it.
+    let contribution_before = crate::actions::structure::population_contribution(state);
+
     // Case 1: Capture Enemy City
     if tile_owner > 0 && tile_owner != pov_id {
         let mut old_city: Option<CityState> = None;
@@ -321,10 +325,19 @@ pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback
 
             // Ownership of the city tile itself is transferred by the
             // `claim_territory` call below, so that its 20 points move with it.
-            if let Some(tile) = state.tiles.get_mut(&tile_idx) {
-                if tile.capital_of > 0 {
-                    tile.capital_of = pov_id;
-                }
+            // Rules v123 (Polytopia-Bot plan 11, row C1): a captured capital stays its original owner's capital
+            // (`capital_of` is kept), which decides income, connections and embassies after a recapture (T3's
+            // `capture::city`).
+
+            // Rules v123 (plan 11, row C5): the captor gets no reward the old owner never chose (a Luxidoor start's
+            // skipped levels 2 and 3 included). The game owes a reward only through a pending level-up, which a capture
+            // never adds, so unchosen levels are filled with `None`, as T3 writes them (kind 0).
+            let old_rewards = city.rewards.clone();
+            let was_connected = city.connected_to_capital;
+            let owed = (city.level - 1).max(0) as usize;
+            if city.rewards.len() < owed {
+                city.rewards
+                    .resize(owed, crate::types::CityRewardType::None);
             }
 
             // What the city itself carries: level, population and parks. Its
@@ -395,14 +408,12 @@ pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback
                 // Restore tiles
                 if let Some(tile) = s.tiles.get_mut(&c_clone.idx) {
                     tile.owner = tile_owner;
-                    if old_capital_val > 0 {
-                        tile.capital_of = tile_owner;
-                    }
                 }
                 // Add back to old
                 let mut restored = c_clone.clone();
                 restored.owner = tile_owner;
                 restored.name = city_name_old;
+                restored.rewards = old_rewards;
 
                 let city_score = crate::score::get_city_transfer_score(&restored);
 
@@ -429,23 +440,80 @@ pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback
                 claimed.push(tile_idx);
             }
             undos.push(claim_territory(state, &claimed, tile_idx, true));
+            undos.push(crate::actions::structure::adjust_building_population(
+                state,
+                &contribution_before,
+            ));
+            // Rules v123 (Polytopia-Bot plan 11, phase 4, found by the rules gate): the captor explores the whole square
+            // of the city's border radius, tiles another city rules included (T3's `capture::city`, "get city area").
+            let radius = city.border_size.max(1);
             undos.push(discover_tiles(
                 state,
                 pov_id,
                 None,
-                Some(city._territory.clone()),
+                Some(crate::functions::get_square_indices(
+                    tile_idx,
+                    radius,
+                    state.settings.size,
+                )),
             ));
+
+            // Rules v123 (Polytopia-Bot plan 11, row D3): taking a capital ends every embassy with the player who held
+            // it, and the capture is a hostile action against that player (T3's `capture::city`).
+            if old_capital_val > 0 {
+                undos.push(crate::actions::diplomacy::end_embassies_with(
+                    state, tile_owner,
+                ));
+            }
+            undos.push(crate::actions::diplomacy::hostile(state, tile_owner));
+
+            // Rules v123 (Polytopia-Bot plan 11, phase 4, found by the rules gate): a city connected to its old owner's
+            // capital takes 1 population from that capital; if the captor's connection reaches it, the captor's capital
+            // gains 1 and the city keeps its own, else the city disconnects and, once the captor's connections are
+            // updated, loses its 1 (T3's `capture::city`; the game's change and disconnect city actions).
+            let mut hub_loss = false;
+            if was_connected {
+                if let Some(old_capital) =
+                    crate::functions::get_capital_city(state, tile_owner).map(|c| c.idx)
+                {
+                    undos.push(add_population(state, old_capital, -1));
+                }
+                match crate::actions::connection::capital_reach(state, pov_id, tile_idx) {
+                    Some((capital, true)) if capital != tile_idx => {
+                        undos.push(add_population(state, capital, 1));
+                    }
+                    _ => {
+                        if let Some(c) = state
+                            .tribes
+                            .get_mut(&pov_id)
+                            .and_then(|t| t.cities.iter_mut().find(|c| c.idx == tile_idx))
+                        {
+                            c.connected_to_capital = false;
+                            undos.push(Box::new(move |s: &mut GameState| {
+                                if let Some(c) = s
+                                    .tribes
+                                    .get_mut(&pov_id)
+                                    .and_then(|t| t.cities.iter_mut().find(|c| c.idx == tile_idx))
+                                {
+                                    c.connected_to_capital = true;
+                                }
+                            }));
+                        }
+                        hub_loss = true;
+                    }
+                }
+            }
 
             // Refresh connections for BOTH tribes
             undos.push(crate::actions::connection::update_capital_connections(
                 state, pov_id,
             ));
+            if hub_loss {
+                undos.push(add_population(state, tile_idx, -1));
+            }
             undos.push(crate::actions::connection::update_capital_connections(
                 state, tile_owner,
             ));
-            // Rules v123 (Polytopia-Bot plan 11, rows B13 and B14): store the neighbour-given levels, which the
-            // change of owner moves.
-            undos.push(crate::actions::structure::sync_production_levels(state));
         }
     } else {
         // Case 2: Capture Neutral Village (New City)
@@ -468,6 +536,7 @@ pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback
             owner: pov_id,
             rewards: Vec::new(),
             _territory: Vec::new(),
+            riot: false,
         };
 
         if let Some(tribe) = state.tribes.get_mut(&pov_id) {
@@ -484,6 +553,10 @@ pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback
         }));
 
         undos.push(claim_territory(state, &territory, tile_idx, false));
+        undos.push(crate::actions::structure::adjust_building_population(
+            state,
+            &contribution_before,
+        ));
         undos.push(discover_tiles(state, pov_id, None, Some(territory)));
 
         // Refresh connection for capturer
