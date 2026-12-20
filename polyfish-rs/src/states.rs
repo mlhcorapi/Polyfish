@@ -669,14 +669,20 @@ impl Default for GameState {
 
 impl GameState {
     pub fn validate_mapgen_profile(&self) -> Result<(), &'static str> {
-        self.settings
-            .mapgen_profile
-            .supports(
+        let profile = self.settings.mapgen_profile;
+        // Polytopia-Bot change (plan 14): a board from the game's generator (`mapgen::finish_board`) has any size
+        // and map type, and at most 6 seats.
+        let valid = if profile == MapgenProfile::Game {
+            self.tribes.len() <= 6 && self.settings.symmetric != Some(true)
+        } else {
+            profile.supports(
                 self.settings.size,
                 self.settings.map_type,
                 self.tribes.len(),
                 false,
             )
+        };
+        valid
             .then_some(())
             .ok_or("Village placement profile is incompatible with this match")
     }
