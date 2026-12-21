@@ -94,13 +94,20 @@ pub fn tile_freezable(state: &GameState, idx: i32, player: PlayerId, only_owned:
         .is_some_and(|u| unit_freezable(state, u, player))
 }
 
-/// Restore a tile as it was before.
+/// Restore the parts of a tile that freezing and breaking change (terrain, effects, climate and skin), and nothing else:
+/// a whole-tile copy would also bring back the unit cache of a move whose own undo ran first.
 fn tile_undo(state: &GameState, idx: i32) -> UndoCallback {
-    let Some(old) = state.tiles.get(&idx).cloned() else {
+    let Some(t) = state.tiles.get(&idx) else {
         return noop_undo();
     };
+    let (terrain, effects, climate, skin) = (t.terrain_type, t.effects.clone(), t.climate, t.skin_type);
     Box::new(move |s| {
-        s.tiles.insert(idx, old);
+        if let Some(t) = s.tiles.get_mut(&idx) {
+            t.terrain_type = terrain;
+            t.effects = effects;
+            t.climate = climate;
+            t.skin_type = skin;
+        }
     })
 }
 
