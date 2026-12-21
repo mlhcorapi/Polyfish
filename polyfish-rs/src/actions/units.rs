@@ -1,3 +1,5 @@
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 13, S10): a step collects the tiles it reveals in
+// a sorted vector, not a SipHash set.
 //! Unit-specific action functions
 //!
 //! These are the core actions for manipulating units in the game.
@@ -550,7 +552,10 @@ pub fn step_unit_as(
 
     let tiles_to_reveal = if let Some(tribe) = state.tribes.get(&unit_owner) {
         if let Some(unit) = tribe.units.get(unit_idx) {
-            let mut all_revealed = std::collections::HashSet::new();
+            // mlhcorapi fork (Polytopia-Bot plan 13, S10): the tiles in a vector, sorted and deduplicated, in place
+            // of a SipHash set: the same tiles, in ascending order (the set's order varied between runs, and
+            // `discover_tiles` does not depend on it).
+            let mut all_revealed: Vec<i32> = Vec::new();
 
             // Include starting position and all intermediate/final steps
             let mut full_path = vec![old_tile_idx];
@@ -565,11 +570,16 @@ pub fn step_unit_as(
                 } else {
                     1
                 };
-                let mut adj = crate::functions::get_adjacent_indices(state, path_idx, range);
-                adj.push(path_idx);
-                all_revealed.extend(adj);
+                all_revealed.extend(crate::functions::adjacent_indices(
+                    state.settings.size,
+                    path_idx,
+                    range,
+                ));
+                all_revealed.push(path_idx);
             }
-            Some(all_revealed.into_iter().collect::<Vec<_>>())
+            all_revealed.sort_unstable();
+            all_revealed.dedup();
+            Some(all_revealed)
         } else {
             None
         }
