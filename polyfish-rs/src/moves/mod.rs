@@ -2,9 +2,10 @@
 // Modified 2026-12-17 (Polytopia-Bot plan amendment 14): the counter is a span, timed as self-time when profiling.
 // Modified 2026-12-20 (Polytopia-Bot plan 13, amendment 2): each family of the list is timed when profiling (S3's profile).
 // Modified 2026-12-21 (Polytopia-Bot plan 13, S3): the reachable-tile and path searches ask each tile's pure checks once
-// per search (`TileAnswers`), the path search reads the tiles units stand on once (`OccupiedTiles`); the reachable tiles
-// are kept in a dense array. The searches before are kept for tests as
-// `compute_reachable_tiles_reference` and `compute_shortest_path_reference`.
+// per search (`TileAnswers`), the path search reads the tiles units stand on once (`OccupiedTiles`) and the zone of
+// control from a table built once per search (`zoc_sources`), its open list is a heap; the reachable tiles are kept in a
+// dense array; neighbours are walked by plain loops (`any_neighbour`). The code before is kept for tests as
+// `compute_reachable_tiles_reference`, `compute_shortest_path_reference` and `is_adjacent_to_enemy_reference`.
 //! Move generation and move types
 //!
 //! This module contains the Move trait and all move type implementations.
