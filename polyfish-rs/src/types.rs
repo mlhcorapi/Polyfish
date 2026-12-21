@@ -115,7 +115,9 @@ pub enum TechnologyType {
     Frostwork = 30,
     PolarWarfare = 31,
     Polarism = 32,
-    // Oceanology = 33,
+    // Rules v123 (Polytopia-Bot plan 11 decision 5, phase 6): the special technologies take the game's ids. Oceantology
+    // (no tribe's tree has it in the game) moves from 49 to the game's Oceanology id, 33, so Rituals can take 49.
+    // Declaration order is unchanged: the policy head's technology slots follow it (`ai/mapper.rs`).
     ShockTactics = 35,
     // Cymanti
     Recycling = 36,
@@ -131,10 +133,10 @@ pub enum TechnologyType {
     // MarineLife = 46,
     // AquaFishing = 47,
     Waterways = 48,
-    Oceantology = 49,
-    // Mysticism = 50
-    Synergy = 120, // idk, new tech by cymanti
-    Rituals = 121, // Cymanti-specific (replaces Meditation)
+    Oceantology = 33, // not in any tribe's tree (the game's Oceanology)
+    Synergy = 120,    // not in any tribe's tree
+    Rituals = 49,     // Cymanti: replaces Meditation (the game's id; 121 before phase 6)
+    Mysticism = 50,   // Cymanti: replaces Philosophy (new in phase 6, so declared last)
 }
 
 impl From<i32> for TechnologyType {

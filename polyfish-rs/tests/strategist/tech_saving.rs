@@ -98,7 +98,9 @@ fn resolves_tribe_replacements_and_the_live_discount() {
             }
         })
         .collect();
-    assert_eq!(chain, [Climbing, Rituals, Philosophy]);
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): Cymanti's Mysticism replaces Philosophy, as polytopia-sim's
+    // rules data v28 has it.
+    assert_eq!(chain, [Climbing, Rituals, Mysticism]);
     let _undo = g.decision().play(&Action::EndTurn).unwrap();
     let cost = polyfish::functions::get_tech_cost(&g.state.tribes[&1], Riding);
     assert_eq!(cost, 4);

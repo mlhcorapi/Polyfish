@@ -753,6 +753,8 @@ impl Game {
             // Rules v123 (Polytopia-Bot plan 11, rows B13 and B14): after the income, which read the stored levels,
             // the mover's Windmills, Sawmills, Forges and Markets catch up with their neighbours.
             undos.push(crate::actions::structure::refresh_production_levels(state, new_pov));
+            // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): Fungi grow after the income too.
+            undos.push(actions::fungi_growth(state, new_pov));
         }
         // Rules v123 (Polytopia-Bot plan 11, row E5): cities that gained enough population off their turn level up now.
         undos.push(crate::actions::city::start_level_ups(state, new_pov));

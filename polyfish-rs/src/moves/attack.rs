@@ -201,6 +201,11 @@ impl AttackMove {
 
         // Rules v123 (Polytopia-Bot plan 11, row E7): `attack_unit` marks the tribe as having attacked (the Pacifist
         // task) only when the attack damages a unit that is not hidden, or freezes one.
+        let attacker_tile = state.tribes[&attacker_owner].units[attacker_idx].coords.idx;
+        let converts = defender_idx.is_some()
+            && crate::settings::units::get_unit_setting(state.tribes[&attacker_owner].units[attacker_idx].unit_type)
+                .skills
+                .contains(&crate::types::SkillType::Convert);
         let attack_undo = crate::actions::units::attack_unit(
             state,
             attacker_owner,
@@ -208,6 +213,26 @@ impl AttackMove {
             defender_owner,
             defender_idx,
         );
+
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): a Convert unit that deals damage (the Shaman) converts
+        // the target after the damage when it survived it (polytopia-sim's `do_attack`, step 4); no hit back (above).
+        if converts
+            && state.tiles.get(&self.target_index).and_then(|t| t._unit_owner_id) == Some(defender_owner)
+            && let Some(idx) = state
+                .tribes
+                .get(&attacker_owner)
+                .and_then(|t| t.units.iter().position(|u| u.coords.idx == attacker_tile))
+        {
+            // `convert_by_attack` fails only without a converter or a target, which the checks above rule out.
+            if let Ok(convert_undo) =
+                crate::actions::units::convert_by_attack(state, attacker_owner, idx, self.target_index)
+            {
+                return Ok(MoveResult {
+                    undo: crate::actions::chain_undos(vec![attack_undo, convert_undo]),
+                    rewards: None,
+                });
+            }
+        }
 
         Ok(MoveResult {
             undo: attack_undo,

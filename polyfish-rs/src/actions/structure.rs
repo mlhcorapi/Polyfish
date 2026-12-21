@@ -65,11 +65,16 @@ pub fn create_structure(
 
     let mut undos: Vec<UndoCallback> = Vec::new();
 
-    // Update connections if Road or Port
-    if structure_type == StructureType::Road
-        || structure_type == StructureType::Port
-        || structure_type == StructureType::Bridge
-    {
+    // Update connections if Road or Port. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): every route opener
+    // too (an Outpost or a Mycelium, as polytopia-sim's `build_improvement` and `destroy_improvement` update routes).
+    if matches!(
+        structure_type,
+        StructureType::Road
+            | StructureType::Port
+            | StructureType::Bridge
+            | StructureType::Outpost
+            | StructureType::Mycelium
+    ) {
         undos.push(crate::actions::connection::update_capital_connections(
             state, pov_id,
         ));
@@ -164,6 +169,13 @@ pub fn destroy_structure(state: &mut GameState, idx: i32) -> UndoCallback {
     }));
 
     adjust_structure_population(state, idx, structure.structure_type, -1, &mut undos);
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): a Fungi also takes back the population each level it grew
+    // gave (polytopia-sim's `do_destroy`: the growth rewards times the level; Polyfish counts the game's level 0 as 1).
+    if structure.structure_type == StructureType::Fungi && structure.level > 1 {
+        if let Some(city) = get_city_owning_tile(state, idx).map(|c| c.idx) {
+            undos.push(add_population(state, city, 1 - structure.level));
+        }
+    }
 
     // Valid stats for undo
     let pov_id = state.settings.current_player_turn_id;
@@ -180,11 +192,16 @@ pub fn destroy_structure(state: &mut GameState, idx: i32) -> UndoCallback {
         }
     }
 
-    // Update connections if Road or Port
-    if structure.structure_type == StructureType::Road
-        || structure.structure_type == StructureType::Port
-        || structure.structure_type == StructureType::Bridge
-    {
+    // Update connections if Road or Port. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): every route opener
+    // too (an Outpost or a Mycelium, as polytopia-sim's `build_improvement` and `destroy_improvement` update routes).
+    if matches!(
+        structure.structure_type,
+        StructureType::Road
+            | StructureType::Port
+            | StructureType::Bridge
+            | StructureType::Outpost
+            | StructureType::Mycelium
+    ) {
         undos.push(crate::actions::connection::update_capital_connections(
             state, pov_id,
         ));
@@ -444,6 +461,11 @@ pub fn build_structure(
         undos.push(spend_stars(state, cost));
     }
 
+    if structure_type == StructureType::Algae {
+        undos.push(build_algae(state, idx));
+        return chain_undos(undos);
+    }
+
     // 2. Create structure
     undos.push(create_structure(state, idx, structure_type, 1));
 
@@ -451,6 +473,33 @@ pub fn build_structure(
     // Rules v123 (plan 11, rows B13 and B14): store the neighbour-given levels.
     undos.push(sync_production_levels(state));
 
+    chain_undos(undos)
+}
+
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): Algae is a discrete build (polytopia-sim's `build_improvement`
+/// for the rules data's `creates`): the tile gets the Algae effect, and fruit unless the builder sees a resource there; it
+/// becomes wetland, so the builder's connections are updated. No building is stored and no population is given. Before,
+/// Algae was a building that gave its city 1 population.
+pub fn build_algae(state: &mut GameState, idx: i32) -> UndoCallback {
+    let mut undos: Vec<UndoCallback> = Vec::new();
+    if let Some(tile) = state.tiles.get_mut(&idx)
+        && tile.effects.insert(crate::TileEffect::Algae)
+    {
+        undos.push(Box::new(move |s: &mut GameState| {
+            if let Some(t) = s.tiles.get_mut(&idx) {
+                t.effects.remove(&crate::TileEffect::Algae);
+            }
+        }));
+    }
+    if crate::functions::get_resource_at(state, idx).is_none() {
+        undos.push(crate::actions::resource::consume_resource(
+            state,
+            idx,
+            Some(crate::types::ResourceType::Fruit),
+        ));
+    }
+    let pov_id = state.settings.current_player_turn_id;
+    undos.push(crate::actions::connection::update_capital_connections(state, pov_id));
     chain_undos(undos)
 }
 

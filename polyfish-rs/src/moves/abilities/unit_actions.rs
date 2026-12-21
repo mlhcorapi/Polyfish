@@ -22,15 +22,14 @@ pub fn generate_unit_action_moves_for_unit(
         moves.push(Box::new(PromoteMove::new(idx)));
     }
 
-    // Explode
-    // new change: Explode units can explode even after attacking
-    if functions::has_skill(unit, SkillType::Explode) {
-        let enemies_around = get_adjacent_indices(state, idx, 1)
-            .iter()
-            .any(|&adj| functions::get_enemy_at(state, adj, pov_id).is_some());
-        if enemies_around {
-            moves.push(Box::new(ExplodeMove::new(idx)));
-        }
+    // Explode. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's `can_explode` (version above
+    // 114): a unit that is not frozen and was not trained this turn, or any unit with a leader (a tail segment), with or
+    // without enemies around and whether or not it has moved or attacked. Before, only with an enemy next to it.
+    if functions::has_skill(unit, SkillType::Explode)
+        && !unit.effects.contains(&UnitEffect::Frozen)
+        && (unit.created_turn != state.settings.turn || unit.parent_unit_idx.is_some())
+    {
+        moves.push(Box::new(ExplodeMove::new(idx)));
     }
 
     // Rules v123 (Polytopia-Bot plan 11, row M7): disembark in place, whether or not the boat has moved or attacked.
@@ -38,17 +37,29 @@ pub fn generate_unit_action_moves_for_unit(
         moves.push(Box::new(DisembarkMove::new(idx)));
     }
 
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): clear the Algae on the unit's tile.
+    if super::clear_effect::can_clear_algae(state, unit) {
+        moves.push(Box::new(ClearEffectMove::new(idx)));
+    }
+
     if unit.moved || unit.attacked {
         return;
     }
 
-    // Disband
-    if technology::has_technology(&tribe.tech_vanilla, TechnologyType::FreeSpirit) {
+    // Disband. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): not a tail segment (polytopia-sim's disband
+    // needs a unit with no leader).
+    if unit.parent_unit_idx.is_none()
+        && technology::has_technology(&tribe.tech_vanilla, TechnologyType::FreeSpirit)
+    {
         moves.push(Box::new(DisbandMove::new(idx)));
     }
 
-    // Recover
-    if unit.health < get_unit_max_health(unit) {
+    // Recover. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's `can_recover`: not a tail
+    // segment, not frozen, and hurt or poisoned (a poisoned unit at full health recovers to be cured).
+    if unit.parent_unit_idx.is_none()
+        && !has_effect(unit, UnitEffect::Frozen)
+        && (unit.health < get_unit_max_health(unit) || has_effect(unit, UnitEffect::Poison))
+    {
         moves.push(Box::new(RecoverMove::new(idx)));
     }
 
@@ -64,13 +75,9 @@ pub fn generate_unit_action_moves_for_unit(
             moves.push(Box::new(HealOthersMove::new(idx)));
         }
     } else if functions::has_skill(unit, SkillType::Swarm) {
-        let unboosted_around = get_adjacent_indices(state, idx, 1).iter().any(|&adj| {
-            if let Some(target) = functions::get_unit_at(state, adj) {
-                return target.owner == pov_id && !has_effect(target, UnitEffect::Boosted);
-            }
-            false
-        });
-        if unboosted_around {
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): offered when polytopia-sim's `boost_options` is not
+        // empty (an own neighbour that is not Boosted, not Swift and not a tail segment).
+        if !crate::actions::units::boost_options(state, pov_id, idx).is_empty() {
             moves.push(Box::new(BoostMove::new(idx)));
         }
     } else if functions::has_skill(unit, SkillType::FreezeArea) {
@@ -104,13 +111,15 @@ pub fn generate_economic_ability_moves(state: &GameState, moves: &mut Vec<Box<dy
     };
 
     // Rules v123 (Polytopia-Bot plan 11, row B5): Destroy comes with Chivalry (Aquarion: Spearing), not Free Spirit.
-    let has_destroy = technology::has_technology(
-        &tribe.tech_vanilla,
-        technology::resolve_tech_for_tribe(TechnologyType::Chivalry, tribe.tribe_type),
-    );
-    let has_decompose =
-        technology::has_technology(&tribe.tech_vanilla, TechnologyType::Construction); // Recycling replaces Construction
+    // Amendment 3 (Cymanti): its Shock has no Destroy; Recycling, which replaces Construction, brings Decompose
+    // (polytopia-sim's rules data v28). Decompose was read from Construction, which Cymanti never has.
     let is_cymanti = tribe.tribe_type == crate::types::TribeType::Cymanti;
+    let has_destroy = !is_cymanti
+        && technology::has_technology(
+            &tribe.tech_vanilla,
+            technology::resolve_tech_for_tribe(TechnologyType::Chivalry, tribe.tribe_type),
+        );
+    let has_decompose = technology::has_technology(&tribe.tech_vanilla, TechnologyType::Recycling);
 
     if has_destroy || (is_cymanti && has_decompose) {
         for city in &tribe.cities {

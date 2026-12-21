@@ -413,7 +413,8 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
             ..Default::default()
         },
         U::Segment => UnitSetting {
-            cost: 10,
+            // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's rules data v28.
+            cost: 2,
             attack: 2.0,
             movement: 1,
             defense: 2.0,
@@ -442,13 +443,14 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
             ..Default::default()
         },
         U::Shaman => UnitSetting {
-            cost: 10,
+            // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's rules data v28. Not Static.
+            cost: 5,
             attack: 1.0,
             movement: 1,
             defense: 1.0,
             range: 1,
             health: 10.0,
-            skills: skills![S::Convert, S::Swarm, S::Static],
+            skills: skills![S::Convert, S::Swarm],
             tribe_type: TribeType::Cymanti,
             ..Default::default()
         },
@@ -482,7 +484,7 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
             range: 1,
             health: 10.0,
             is_unique: true,
-            skills: skills![S::Dash, S::Water],
+            skills: skills![S::Dash, S::Water, S::Float], // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's rules data v28. Swim,
             tribe_type: TribeType::Cymanti,
             ..Default::default()
         },
@@ -491,10 +493,11 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
             attack: 3.0,
             movement: 2,
             defense: 3.0,
-            range: 1,
+            // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's rules data v28. Range 0, Swim.
+            range: 0,
             health: 10.0,
             is_unique: true,
-            skills: skills![S::Dash, S::Explode, S::Stiff, S::Amphibious],
+            skills: skills![S::Dash, S::Explode, S::Stiff, S::Amphibious, S::Float],
             tribe_type: TribeType::Cymanti,
             ..Default::default()
         },
@@ -512,7 +515,8 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
         U::Exida => UnitSetting {
             cost: 8,
             attack: 3.0,
-            movement: 1,
+            // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's rules data v28.
+            movement: 2,
             defense: 1.0,
             range: 3,
             health: 10.0,
@@ -528,16 +532,17 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
             range: 1,
             health: 20.0,
             is_super: false,
-            skills: skills![S::Water, S::Algae, S::Stomp, S::Poison, S::Static],
+            skills: skills![S::Water, S::Algae, S::Stomp, S::Poison, S::Static, S::Float], // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's rules data v28. Swim,
             tribe_type: TribeType::Cymanti,
             ..Default::default()
         },
         U::InsectEgg => UnitSetting {
-            cost: 0,
+            // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's rules data v28. Range 0.
+            cost: 2,
             attack: 2.0,
             movement: 0,
             defense: 3.0,
-            range: 1,
+            range: 0,
             health: 10.0,
             is_super: false,
             skills: skills![S::Grow, S::Explode, S::Static, S::Stiff],
@@ -545,7 +550,8 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
             ..Default::default()
         },
         U::Larva => UnitSetting {
-            cost: 0,
+            // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's rules data v28.
+            cost: 2,
             attack: 2.0,
             movement: 1,
             defense: 2.0,
@@ -578,7 +584,8 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
                 S::Infiltrate,
                 S::Poison,
                 S::Static,
-                S::Stiff
+                S::Stiff,
+                S::Scout // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's rules data v28
             ],
             tribe_type: TribeType::Cymanti,
             ..Default::default()

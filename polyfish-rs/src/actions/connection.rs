@@ -74,15 +74,16 @@ fn unlocked_movements(state: &GameState, player: i32) -> u16 {
     out
 }
 
-/// Whether a known technology of the player unlocks the Port (T3's `can player embark`).
+/// Whether a known technology of the player unlocks the Port (T3's `can player embark`), for its tribe: Cymanti's
+/// Fishing unlocks Algae in its place (Rules v123, plan 11 amendment 3), so Cymanti never embarks.
 fn can_embark(state: &GameState, player: i32) -> bool {
     state.tribes.get(&player).is_some_and(|tribe| {
+        let port = |s: &StructureType| {
+            crate::settings::structures::tribe_structure(*s, tribe.tribe_type) == Some(StructureType::Port)
+        };
         tribe.tech_vanilla.iter().any(|tech| {
             let settings = crate::settings::technology::technology_setting(tech.tech_type);
-            settings.unlocks_structure == Some(StructureType::Port)
-                || settings
-                    .unlocks_special_structures
-                    .contains(&StructureType::Port)
+            settings.unlocks_structure.iter().any(port) || settings.unlocks_special_structures.iter().any(port)
         })
     })
 }

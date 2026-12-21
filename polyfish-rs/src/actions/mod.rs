@@ -625,77 +625,7 @@ pub fn process_start_turn_effects(state: &mut GameState, player_id: PlayerId) ->
         }
     }
 
-    // 2. Fungi Logic (Cymanti Growth)
-    let (has_recycling, recycling_discovered_turn) =
-        if let Some(tribe) = state.tribes.get(&player_id) {
-            let tech = tribe
-                .tech_vanilla
-                .iter()
-                .find(|t| t.tech_type == TechnologyType::Recycling);
-            (tech.is_some(), tech.map(|t| t.discovered_turn).unwrap_or(0))
-        } else {
-            (false, 0)
-        };
-
-    let fungi_indices: Vec<i32> = state
-        .structures
-        .iter()
-        .filter(|(_, s)| {
-            s.as_ref()
-                .map(|st| st.structure_type == StructureType::Fungi)
-                .unwrap_or(false)
-        })
-        .map(|(&idx, _)| idx)
-        .collect();
-
-    for f_idx in fungi_indices {
-        // Growth can only happen if you own the tile
-        let owner_id = state.tiles.get(&f_idx).map(|t| t.owner).unwrap_or(0);
-        if owner_id == player_id {
-            let mut leveled_up = false;
-            let mut new_level = 0;
-
-            if let Some(structure) = state.structures.get_mut(&f_idx).and_then(|s| s.as_mut()) {
-                // Growth requirement: turn - founded > 0 (prevents same-turn growth)
-                let age = state.settings.turn - structure.founded;
-                let max_level = if state.settings.version < 115 {
-                    3
-                } else {
-                    if has_recycling { 3 } else { 2 }
-                };
-
-                let can_grow = if structure.level == 1 {
-                    age > 0
-                } else if structure.level == 2 {
-                    // Force wait +1 turn after research: turn must be > discovery turn
-                    has_recycling && state.settings.turn > (recycling_discovered_turn + 1)
-                } else {
-                    false
-                };
-
-                if structure.level < max_level && can_grow {
-                    structure.level += 1;
-                    new_level = structure.level;
-                    leveled_up = true;
-                }
-            }
-
-            if leveled_up {
-                println!("Fungi leveled up to level {}", new_level);
-                // Undo level change
-                undos.push(Box::new(move |s| {
-                    if let Some(st) = s.structures.get_mut(&f_idx).and_then(|x| x.as_mut()) {
-                        st.level -= 1;
-                    }
-                }));
-
-                // Add population to city whenever it levels up
-                if let Some(city) = crate::functions::get_city_owning_tile(state, f_idx) {
-                    undos.push(crate::actions::city::add_population(state, city.idx, 1));
-                }
-            }
-        }
-    }
+    // 2. Fungi growth: after the income, in `fungi_growth`.
 
     // No Polaris start-of-turn hook: its ice spread is driven by unit movement
     // (SkillType::AutoFreeze in units::step_unit) and its income by IceBank.
@@ -790,126 +720,148 @@ pub fn grow_units(state: &mut GameState, player_id: PlayerId) -> UndoCallback {
     chain_undos(undos)
 }
 
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's start of turn for a `patina` building,
+/// after the income (which reads the levels before it): a Fungi's level moves one step at a time to its age in turns
+/// (growth rate 1), at most 1, or 2 while the owner has Recycling (Microbes); each step gives or takes 1 population from
+/// the city that rules the tile. Polyfish counts the game's level 0 as 1. Not on turn 0.
+pub fn fungi_growth(state: &mut GameState, player_id: PlayerId) -> UndoCallback {
+    let mut undos: Vec<UndoCallback> = Vec::new();
+    let microbes = state.tribes.get(&player_id).is_some_and(|t| {
+        crate::settings::technology::has_technology(&t.tech_vanilla, TechnologyType::Recycling)
+    });
+    let turn = state.settings.turn;
+    let steps: Vec<(i32, i32)> = state
+        .structures
+        .iter()
+        .filter_map(|(&idx, s)| {
+            let s = s
+                .as_ref()
+                .filter(|s| s.structure_type == StructureType::Fungi)?;
+            if state.tiles.get(&idx).is_none_or(|t| t.owner != player_id) {
+                return None;
+            }
+            let target = 1 + (turn - s.founded).clamp(0, 1 + microbes as i32);
+            (target != s.level).then_some((idx, target - s.level))
+        })
+        .collect();
+    for (f_idx, delta) in steps {
+        if let Some(structure) = state.structures.get_mut(&f_idx).and_then(|s| s.as_mut()) {
+            structure.level += delta;
+            undos.push(Box::new(move |s: &mut GameState| {
+                if let Some(st) = s.structures.get_mut(&f_idx).and_then(|x| x.as_mut()) {
+                    st.level -= delta;
+                }
+            }));
+        }
+        let city = state
+            .tiles
+            .get(&f_idx)
+            .and_then(|t| t.ruling_city_coords)
+            .map(|c| c.idx)
+            .filter(|&c| crate::functions::get_city_at(state, c).is_some());
+        if let Some(city) = city {
+            for _ in 0..delta.abs() {
+                undos.push(crate::actions::city::add_population(
+                    state,
+                    city,
+                    delta.signum(),
+                ));
+            }
+        }
+    }
+    chain_undos(undos)
+}
+
+/// Whether a unit can rest at the end of its owner's turn (polytopia-sim's `can_recover`): no leader (not a tail
+/// segment), hurt or poisoned, and it neither moved nor attacked and is not frozen.
+fn can_recover(unit: &UnitState) -> bool {
+    unit.parent_unit_idx.is_none()
+        && (unit.health < crate::functions::get_unit_max_health(unit) || unit.effects.contains(&UnitEffect::Poison))
+        && !unit.moved
+        && !unit.attacked
+        && !unit.effects.contains(&UnitEffect::Frozen)
+}
+
+/// The tiles round `at` (`at` too when `include_center`) holding a unit of `player` that is hurt or poisoned
+/// (polytopia-sim's `heal_options_with`).
+fn heal_options(state: &GameState, player: PlayerId, at: i32, include_center: bool) -> Vec<i32> {
+    let mut cells = get_adjacent_indices(state, at, 1);
+    if include_center {
+        cells.push(at);
+    }
+    cells
+        .into_iter()
+        .filter(|&c| {
+            crate::functions::get_true_unit_at(state, c).is_some_and(|u| {
+                u.owner == player
+                    && (u.health < crate::functions::get_unit_max_health(u) || u.effects.contains(&UnitEffect::Poison))
+            })
+        })
+        .collect()
+}
+
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's `end_of_turn_heals`. Walking the tiles in
+/// index order, a tile holding a unit of `me` that can rest queues its rest heal (the recover amount; a poisoned unit
+/// is only cured); a tile owned by `me` with a Mycelium queues a 4-point heal on its own unit when it is hurt or
+/// poisoned, then a heal-others step, which queues a 4-point heal on each hurt or poisoned unit of `me` round it when it
+/// runs. The queue runs last in, first out, and a heal on a poisoned unit only cures it.
+fn end_of_turn_heals(state: &mut GameState, me: PlayerId) -> UndoCallback {
+    enum Step {
+        Rest(i32),
+        Fixed(i32),
+        Others(i32),
+    }
+    let tiles = state.settings.size * state.settings.size;
+    let mut queue: Vec<Step> = Vec::new();
+    for at in 0..tiles {
+        if crate::functions::get_true_unit_at(state, at).is_some_and(|u| u.owner == me && can_recover(u)) {
+            queue.push(Step::Rest(at));
+        }
+        let own_mycelium = state.tiles.get(&at).is_some_and(|t| t.owner == me)
+            && crate::functions::get_structure_type_at(state, at) == Some(StructureType::Mycelium);
+        if !own_mycelium {
+            continue;
+        }
+        let options = heal_options(state, me, at, true);
+        if options.contains(&at) {
+            queue.push(Step::Fixed(at));
+        }
+        if !options.is_empty() {
+            queue.push(Step::Others(at));
+        }
+    }
+    let mut undos: Vec<UndoCallback> = Vec::new();
+    while let Some(step) = queue.pop() {
+        let (at, amount) = match step {
+            Step::Rest(at) => (at, crate::functions::recover_amount(state, at, me)),
+            Step::Fixed(at) => (at, 4.0),
+            Step::Others(at) => {
+                for c in heal_options(state, me, at, false) {
+                    queue.push(Step::Fixed(c));
+                }
+                continue;
+            }
+        };
+        let Some(owner) = crate::functions::get_true_unit_at(state, at).map(|u| u.owner) else {
+            continue;
+        };
+        if let Some(unit_idx) = state.tribes.get(&owner).and_then(|t| t.units.iter().position(|u| u.coords.idx == at)) {
+            undos.push(crate::actions::units::heal_unit(state, owner, unit_idx, amount));
+        }
+    }
+    chain_undos(undos)
+}
+
 /// Process effects at the end of a player's turn
 pub fn process_end_turn_effects(state: &mut GameState, _player_id: PlayerId) -> UndoCallback {
     let mut undos: Vec<UndoCallback> = Vec::new();
 
-    // 1. Mycelium healing (Cymanti)
-    let mycelium_tiles: Vec<i32> = state
-        .structures
-        .iter()
-        .filter(|(_, s)| {
-            s.as_ref()
-                .map(|st| st.structure_type == StructureType::Mycelium)
-                .unwrap_or(false)
-        })
-        .map(|(&idx, _)| idx)
-        .collect();
-
-    for m_idx in mycelium_tiles {
-        let m_owner = state
-            .tiles
-            .get(&m_idx)
-            .and_then(|t| if t.owner != 0 { Some(t.owner) } else { None });
-        if let Some(owner_id) = m_owner {
-            let adj = get_adjacent_indices(state, m_idx, 1);
-            let mut targets = adj;
-            targets.push(m_idx);
-
-            for t_idx in targets {
-                if let Some(unit_owner) = state.tiles.get(&t_idx).and_then(|t| t._unit_owner_id) {
-                    if unit_owner == owner_id {
-                        if let Some(tribe) = state.tribes.get(&unit_owner) {
-                            if let Some(unit_pos) =
-                                tribe.units.iter().position(|u| u.coords.idx == t_idx)
-                            {
-                                undos.push(crate::actions::units::heal_unit(
-                                    state, unit_owner, unit_pos, 4.0,
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // 2. Fungi Logic (Cymanti Poisoning only)
-    let fungi_indices: Vec<i32> = state
-        .structures
-        .iter()
-        .filter(|(_, s)| {
-            s.as_ref()
-                .map(|st| st.structure_type == StructureType::Fungi)
-                .unwrap_or(false)
-        })
-        .map(|(&idx, _)| idx)
-        .collect();
-
-    for f_idx in fungi_indices {
-        let owner_id = state.tiles.get(&f_idx).map(|t| t.owner).unwrap_or(0);
-
-        // B. Poison
-        // Poisons non-Cymanti units that step on it (except flying)
-        if let Some(unit) = crate::functions::get_unit_at(state, f_idx) {
-            // Find unit details
-            let unit_owner = unit.owner;
-            // Unit index
-            let unit_idx_opt = state
-                .tribes
-                .get(&unit_owner)
-                .and_then(|t| t.units.iter().position(|u| u.coords.idx == f_idx));
-
-            if let Some(unit_idx) = unit_idx_opt {
-                // Check exemptions
-                let is_cymanti = state
-                    .tribes
-                    .get(&unit_owner)
-                    .map(|t| t.tribe_type == crate::types::TribeType::Cymanti)
-                    .unwrap_or(false);
-                let is_flying = crate::functions::has_skill(unit, SkillType::Fly);
-                let is_ally = state
-                    .tribes
-                    .get(&owner_id)
-                    .and_then(|t| t.relations.get(&unit_owner))
-                    .map(|r| r.state == 1)
-                    .unwrap_or(false);
-
-                if !is_cymanti && !is_flying && !is_ally && unit_owner != owner_id {
-                    undos.push(crate::actions::try_add_effect(
-                        state,
-                        unit_owner,
-                        unit_idx,
-                        UnitEffect::Poison,
-                    ));
-                }
-            }
-        }
-    }
-
-    // 3. Auto-heal idle units (units that didn't move or attack this turn)
-    // In Polytopia, if a unit does nothing during its turn, it automatically heals
-    // at the end of the turn, same as Recover (4 HP in territory, 2 HP outside).
+    // 1 to 3. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's `end_of_turn_heals`: the ending
+    // player's rest heals and its Mycelia's heals, in the order its action stack runs them. Before, every Mycelium healed
+    // its owner's units at the end of either player's turn, before the rest heals, and a Fungi poisoned a foreign unit
+    // standing on it (now a step onto it poisons, `steps_onto_poison`).
     let active_player = state.settings.current_player_turn_id;
-    if let Some(tribe) = state.tribes.get(&active_player) {
-        let idle_units: Vec<(usize, i32)> = tribe
-            .units
-            .iter()
-            .enumerate()
-            .filter(|(_, u)| !u.moved && !u.attacked)
-            .map(|(idx, u)| (idx, u.coords.idx))
-            .collect();
-
-        for (unit_idx, tile_idx) in idle_units {
-            // Rules v123 (Polytopia-Bot plan 11, row D5): a peace partner's territory heals as the unit's own.
-            let amount = crate::functions::recover_amount(state, tile_idx, active_player);
-            undos.push(crate::actions::units::heal_unit(
-                state,
-                active_player,
-                unit_idx,
-                amount,
-            ));
-        }
-    }
+    undos.push(end_of_turn_heals(state, active_player));
 
     // 3b. Units that grow up (Rules v123, Polytopia-Bot plan 11 amendment 3: after the heals, as polytopia-sim does)
     undos.push(grow_units(state, active_player));

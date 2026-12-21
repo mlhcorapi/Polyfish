@@ -201,6 +201,8 @@ fn enchant_animal_uses_up_the_game() {
         let at = idx(2, 2);
         state.resources.insert(at, Some(ResourceState { resource_type: ResourceType::Game }));
         state.tribes.get_mut(&1).unwrap().stars = stars;
+        let unseen = idx(3, 1);
+        state.tiles.get_mut(&unseen).unwrap().explorers.remove(&1);
         let enchant = Action::from_move(&EnchantAnimalMove::new(at)).expect("move identity");
         let mut g = game(state);
         assert_eq!(g.legal_actions().contains(&enchant), offered, "{stars} stars");
@@ -213,5 +215,7 @@ fn enchant_animal_uses_up_the_game() {
         let polytaur = unit_at(&g.state, at).expect("the Polytaur");
         assert_eq!(polytaur.unit_type, UnitType::Polytaur);
         assert_eq!(polytaur.home_coords, None);
+        // The new unit looks around, as a trained one does (polytopia-sim's `spawn_unit`).
+        assert!(g.state.tiles[&unseen].explorers.contains(&1), "the Polytaur explores");
     }
 }

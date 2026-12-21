@@ -1,5 +1,6 @@
 pub mod break_ice;
 pub mod boost;
+pub mod clear_effect;
 pub mod convert;
 pub mod decompose;
 pub mod destroy;
@@ -15,6 +16,7 @@ pub mod unit_actions;
 
 pub use break_ice::BreakIceMove;
 pub use boost::BoostMove;
+pub use clear_effect::ClearEffectMove;
 pub use convert::ConvertMove;
 pub use decompose::DecomposeMove;
 pub use destroy::DestroyMove;

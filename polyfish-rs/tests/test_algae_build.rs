@@ -43,6 +43,9 @@ mod tests {
         state
     }
 
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): rewritten for polytopia-sim's rules data v28. Algae
+    // replaces the Port for Cymanti, so Fishing unlocks it (it was Hydrology), and it is a discrete build: the tile
+    // gets the Algae effect and fruit, with no building and no population (it was a building giving 1 population).
     #[test]
     fn test_algae_build_logic() {
         let mut state = setup_cymanti_state();
@@ -51,17 +54,17 @@ mod tests {
         state.tiles.get_mut(&7).unwrap().terrain_type = TerrainType::Water;
         state.tiles.get_mut(&13).unwrap().terrain_type = TerrainType::Ocean;
 
-        // 2. Initially, Algae should not be buildable (no Hydrology)
+        // 2. Initially, Algae should not be buildable (no Fishing)
         let mut moves: Vec<Box<dyn Move>> = Vec::new();
         polyfish::moves::build::generate_build_moves(&state, &mut moves);
         let has_algae = moves.iter().any(|m| {
             m.structure_type().map_or(false, |st| st == StructureType::Algae)
         });
-        assert!(!has_algae, "Should not be able to build Algae without Hydrology");
+        assert!(!has_algae, "Should not be able to build Algae without Fishing");
 
-        // 3. Research Hydrology
+        // 3. Research Fishing
         state.tribes.get_mut(&1).unwrap().tech_vanilla.push(TechnologyState { 
-            tech_type: TechnologyType::Hydrology, 
+            tech_type: TechnologyType::Fishing, 
             discovered: true,
             discovered_turn: 0
         });
@@ -99,17 +102,18 @@ mod tests {
         );
         assert_eq!(
             state.tribes[&1].cities[0].population,
-            initial_pop + 1,
-            "Should reward 1 population"
+            initial_pop,
+            "Algae gives no population"
         );
         assert!(
             state.tiles[&7].effects.contains(&TileEffect::Algae),
             "Tile should have Algae effect"
         );
+        assert_eq!(get_structure_type_at(&state, 7), None, "Algae stores no building");
         assert_eq!(
-            get_structure_type_at(&state, 7),
-            Some(StructureType::Algae),
-            "Tile should have Algae structure"
+            get_resource_at(&state, 7),
+            Some(ResourceType::Fruit),
+            "Algae brings fruit"
         );
 
         // 6. Undo
@@ -126,10 +130,6 @@ mod tests {
             !state.tiles[&7].effects.contains(&TileEffect::Algae),
             "Algae effect should be removed on undo"
         );
-        assert_eq!(
-            get_structure_type_at(&state, 7),
-            None,
-            "Algae structure should be removed on undo"
-        );
+        assert!(get_resource_at(&state, 7).is_none(), "The fruit should be removed on undo");
     }
 }
