@@ -68,13 +68,9 @@ pub fn generate_unit_action_moves_for_unit(
             moves.push(Box::new(HealOthersMove::new(idx)));
         }
     } else if functions::has_skill(unit, SkillType::Swarm) {
-        let unboosted_around = get_adjacent_indices(state, idx, 1).iter().any(|&adj| {
-            if let Some(target) = functions::get_unit_at(state, adj) {
-                return target.owner == pov_id && !has_effect(target, UnitEffect::Boosted);
-            }
-            false
-        });
-        if unboosted_around {
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): offered when polytopia-sim's `boost_options` is not
+        // empty (an own neighbour that is not Boosted, not Swift and not a tail segment).
+        if !crate::actions::units::boost_options(state, pov_id, idx).is_empty() {
             moves.push(Box::new(BoostMove::new(idx)));
         }
     } else if functions::has_skill(unit, SkillType::FreezeArea) {

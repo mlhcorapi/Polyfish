@@ -629,21 +629,13 @@ pub fn step_unit_as(
         undos.push(crate::actions::freeze_area(state, unit_owner, to_tile_idx));
     }
 
-    // Clathrus: Poisons enemy units that move onto it
-    if let Some(dest_tile) = state.tiles.get(&to_tile_idx) {
-        if let Some(dest_struct) = get_structure_type_at(state, to_tile_idx) {
-            if dest_struct == StructureType::Clathrus {
-                // If the Clathrus belongs to an enemy
-                if dest_tile.owner != 0 && dest_tile.owner != unit_owner {
-                    undos.push(crate::actions::try_add_effect(
-                        state,
-                        unit_owner,
-                        unit_idx,
-                        UnitEffect::Poison,
-                    ));
-                }
-            }
-        }
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's `check_step_on_poison`. A unit that steps
+    // onto a Fungi or a Clathrus (the improvements with the Poison ability, whoever owns them) is poisoned, unless its
+    // tribe resists poison (Cymanti) or it flies; a move, an advance after a kill, a push and a tail segment following
+    // its leader all step. Before, only a step onto an enemy Clathrus poisoned at once, and a Fungi poisoned a foreign
+    // unit standing on it at the end of a turn.
+    if steps_onto_poison(state, unit_owner, old_type, to_tile_idx) {
+        undos.push(poison_unit(state, unit_owner, unit_idx));
     }
 
     // Check embark/disembark
@@ -1207,6 +1199,11 @@ pub fn attack_unit(
             }
         }
     }
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): the victim of an attack also loses Swift and Bubble
+    // (polytopia-sim's `perform_attack`).
+    for effect in [UnitEffect::Swift, UnitEffect::Bubble] {
+        undos.push(crate::actions::try_remove_effect(state, defender_owner, defender_idx, effect));
+    }
 
     // Apply Poison to primary target
     if atk_skills.contains(&SkillType::Poison) {
@@ -1518,8 +1515,11 @@ pub fn attack_unit(
                 .tiles
                 .get(&atk_coords)
                 .is_some_and(|t| t.explorers.contains(&defender_owner));
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): nothing hits back at a Convert unit (the Shaman),
+        // as polytopia-sim's `can_defender_retaliate` has it.
         let can_retaliate = !def_skills.contains(&SkillType::Stiff)
             && !atk_skills.contains(&SkillType::Surprise)
+            && !atk_skills.contains(&SkillType::Convert)
             && distance <= def_range
             && seen;
 
@@ -1986,6 +1986,14 @@ pub fn spawn_unit(
         }) as UndoCallback);
     }
 
+    // 3. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's `spawn_unit` checks the tile for poison
+    // as a step does, so a unit placed on a Fungi or a Clathrus (an infiltration's Daggers) starts poisoned.
+    if steps_onto_poison(state, owner, unit_type, tile_idx) {
+        if let Some(new_idx) = state.tribes.get(&owner).and_then(|t| t.units.len().checked_sub(1)) {
+            undos.push(poison_unit(state, owner, new_idx));
+        }
+    }
+
     crate::actions::chain_undos(undos)
 }
 
@@ -2317,6 +2325,17 @@ pub fn infiltrate_city(
     crate::actions::chain_undos(undos)
 }
 
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): whether a unit of `owner` and type `unit_type` that steps
+/// onto `tile_idx` is poisoned there (polytopia-sim's `check_step_on_poison`): the tile holds a Fungi or a Clathrus, the
+/// unit's tribe does not resist poison (Cymanti does) and the unit cannot fly.
+pub fn steps_onto_poison(state: &GameState, owner: PlayerId, unit_type: UnitType, tile_idx: i32) -> bool {
+    matches!(
+        get_structure_type_at(state, tile_idx),
+        Some(StructureType::Fungi | StructureType::Clathrus)
+    ) && state.tribes.get(&owner).is_some_and(|t| t.tribe_type != crate::types::TribeType::Cymanti)
+        && !has_skill(unit_type, SkillType::Fly)
+}
+
 /// Poison a unit
 pub fn poison_unit(state: &mut GameState, unit_owner: PlayerId, unit_idx: usize) -> UndoCallback {
     let old_has_poison = if let Some(tribe) = state.tribes.get(&unit_owner) {
@@ -2348,49 +2367,46 @@ pub fn poison_unit(state: &mut GameState, unit_owner: PlayerId, unit_idx: usize)
     })
 }
 
-// Boost a unit
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's `boost_options`. The neighbours (not the
+/// centre) holding a unit of `owner` that is not Boosted, not Swift and has no leader (is not a tail segment).
+pub fn boost_options(state: &GameState, owner: PlayerId, unit_idx: i32) -> Vec<i32> {
+    crate::functions::get_adjacent_indices(state, unit_idx, 1)
+        .into_iter()
+        .filter(|&adj| {
+            crate::functions::get_true_unit_at(state, adj).is_some_and(|u| {
+                u.owner == owner
+                    && !u.effects.contains(&crate::types::UnitEffect::Boosted)
+                    && !u.effects.contains(&crate::types::UnitEffect::Swift)
+                    && u.parent_unit_idx.is_none()
+            })
+        })
+        .collect()
+}
+
+/// Swarm's boost. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's `boost_others` from version
+/// 115: every boost option gets Swift (one more movement until it is attacked), no longer Boosted (which also adds
+/// attack).
 pub fn boost_unit(state: &mut GameState, unit_idx: i32) -> UndoCallback {
-    let mut undos: Vec<UndoCallback> = Vec::new();
-    let unit_owner = if let Some(tile) = state.tiles.get(&unit_idx) {
-        tile._unit_owner_id.unwrap_or(0)
-    } else {
-        0
+    let unit_owner = match state.tiles.get(&unit_idx).and_then(|t| t._unit_owner_id) {
+        Some(owner) if owner != 0 => owner,
+        _ => return Box::new(|_| {}),
     };
-
-    if unit_owner == 0 {
-        return Box::new(|_| {});
-    }
-
-    // Find adjacent friendly units
-    let adj = crate::functions::get_adjacent_indices(state, unit_idx, 1);
-    for adj_idx in adj {
-        if let Some(_target) = crate::functions::get_unit_at(state, adj_idx) {
-            if _target.owner == unit_owner {
-                // Apply boost
-                // Need to find unit index in tribe.
-                let target_owner = _target.owner;
-                if let Some(tribe) = state.tribes.get(&target_owner) {
-                    if let Some(idx) = tribe.units.iter().position(|u| u.coords.idx == adj_idx) {
-                        if !tribe.units[idx]
-                            .effects
-                            .contains(&crate::types::UnitEffect::Boosted)
-                        {
-                            if let Some(tribe_mut) = state.tribes.get_mut(&target_owner) {
-                                tribe_mut.units[idx]
-                                    .effects
-                                    .insert(crate::types::UnitEffect::Boosted);
-                            }
-                            undos.push(Box::new(move |s| {
-                                if let Some(t) = s.tribes.get_mut(&target_owner) {
-                                    if let Some(u) = t.units.get_mut(idx) {
-                                        u.effects.remove(&crate::types::UnitEffect::Boosted);
-                                    }
-                                }
-                            }));
-                        }
+    let mut undos: Vec<UndoCallback> = Vec::new();
+    for adj_idx in boost_options(state, unit_owner, unit_idx) {
+        let Some(tribe) = state.tribes.get_mut(&unit_owner) else {
+            continue;
+        };
+        let Some(idx) = tribe.units.iter().position(|u| u.coords.idx == adj_idx) else {
+            continue;
+        };
+        if tribe.units[idx].effects.insert(crate::types::UnitEffect::Swift) {
+            undos.push(Box::new(move |s| {
+                if let Some(t) = s.tribes.get_mut(&unit_owner) {
+                    if let Some(u) = t.units.get_mut(idx) {
+                        u.effects.remove(&crate::types::UnitEffect::Swift);
                     }
                 }
-            }
+            }));
         }
     }
     crate::actions::chain_undos(undos)

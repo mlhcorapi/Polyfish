@@ -373,11 +373,9 @@ pub fn get_unit_attack(state: &GameState, unit: &UnitState) -> f32 {
 
 /// Get unit defense strength (accounting for Poison)
 pub fn get_unit_defense(unit: &UnitState) -> f32 {
-    let mut def = crate::settings::units::get_unit_setting(unit.unit_type).defense;
-    if has_effect(unit, UnitEffect::Poison) {
-        def *= 0.7; // 30% defense reduction
-    }
-    def
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): poison halves the defence bonus only
+    // (`get_defense_bonus`, polytopia-sim's `defence_bonus`); it no longer also cut the defence by 30%.
+    crate::settings::units::get_unit_setting(unit.unit_type).defense
 }
 
 /// Get unit movement (accounting for Boost, Poison, and Skate)
@@ -389,6 +387,15 @@ pub fn get_unit_movement(state: &GameState, unit: &UnitState) -> i32 {
         movement += 1;
     }
 
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's `movement_points` from version 115. Swift
+    // or Bubble adds one more; a poisoned unit then moves `max(movement, 2) - 1` (1 stays 1, more drops by 1).
+    if has_effect(unit, UnitEffect::Swift) || has_effect(unit, UnitEffect::Bubble) {
+        movement += 1;
+    }
+    if has_effect(unit, UnitEffect::Poison) && movement > 0 {
+        movement = movement.max(2) - 1;
+    }
+
     // Skate bonus: +1 movement on Ice (Resulting in 3 movement for standard skating units)
     if has_skill(unit, SkillType::Skate) {
         if let Some(tile) = state.tiles.get(&unit.coords.idx) {
@@ -398,11 +405,6 @@ pub fn get_unit_movement(state: &GameState, unit: &UnitState) -> i32 {
         }
     }
 
-    // Poison slows down enemy units: reduces movement by 1 (but cannot reduce to 0)
-    // not sure about this
-    // if has_effect(unit, UnitEffect::Poison) && movement > 0 {
-    //     movement = (movement - 1).max(1);
-    // }
     movement
 }
 
@@ -471,11 +473,13 @@ pub fn get_defense_bonus(state: &GameState, unit: &UnitState) -> f32 {
         }
     };
 
+    // Poison halves the bonus as the game does in tenths, rounding down (polytopia-sim's `defence_bonus`: 40 to 20, 15
+    // to 7, 10 to 5). Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): 1.5 becomes 0.7 (it was 0.75).
     if has_effect(unit, UnitEffect::Poison) {
         if bonus == 4.0 {
             return 2.0;
         } else if bonus == 1.5 {
-            return 0.75;
+            return 0.7;
         } else {
             return 0.5;
         }
