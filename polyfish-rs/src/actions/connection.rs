@@ -44,13 +44,15 @@ fn route_data(kind: StructureType) -> Option<(u16, i32, bool)> {
         StructureType::Port => Some((bits(&[Ocean, Water, Wetland]), 5, false)),
         StructureType::Outpost => Some((bits(&[Ice]), 5, false)),
         StructureType::Mycelium => Some((bits(&[Field, Forest, Wetland, Ice]), 3, true)),
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): polytopia-sim's Atoll, a network over water.
+        StructureType::Atoll => Some((bits(&[Ocean, Water, Wetland]), 3, true)),
         StructureType::Bridge => Some((bits(&[Water]), 1, false)),
         _ => Option::None,
     }
 }
 
 /// The terrains a player's units may enter, as bits (T3's `unlocked_movements`): field, forest, ice and wetland from
-/// the start; water with Fishing; ocean (and so water) with Sailing or Free Diving; mountains with Climbing.
+/// the start; water with Fishing or Aqua Base; ocean (and so water) with Sailing or Marine Life; mountains with Climbing.
 fn unlocked_movements(state: &GameState, player: i32) -> u16 {
     use TerrainType::*;
     let Some(tribe) = state.tribes.get(&player) else {
@@ -59,10 +61,12 @@ fn unlocked_movements(state: &GameState, player: i32) -> u16 {
     let has =
         |t: TechnologyType| crate::settings::technology::has_technology(&tribe.tech_vanilla, t);
     let mut out = bits(&[Field, Forest, Ice, Wetland]);
-    if has(TechnologyType::Fishing) {
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): Aquarion's Aqua Base unlocks water and its Marine Life
+    // ocean (polytopia-sim's `movement_unlocks`); Free Diving is in no tree any more.
+    if has(TechnologyType::Fishing) || has(TechnologyType::AquaBase) {
         out |= bits(&[Water]);
     }
-    if has(TechnologyType::Sailing) || has(TechnologyType::FreeDiving) {
+    if has(TechnologyType::Sailing) || has(TechnologyType::MarineLife) {
         out |= bits(&[Ocean]);
     }
     if has(TechnologyType::Climbing) {

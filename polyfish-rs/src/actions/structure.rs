@@ -600,6 +600,16 @@ fn score_ruin_passenger(state: &mut GameState, owner: crate::states::PlayerId, p
     })
 }
 
+/// The ruin's veteran ship for `tribe` and the veteran Warrior it carries: polytopia-sim's battleship reward (rules v123,
+/// Polytopia-Bot plan 11 amendment 3): the tribe's Rammer (Aquarion's Shark, Cymanti's Boomchi), with the tribe's Warrior
+/// aboard only if that ship can carry.
+fn ruin_ship(tribe: TribeType) -> (UnitType, Option<UnitType>) {
+    let ship = crate::settings::technology::tribe_unit(UnitType::Rammership, tribe);
+    let carries = crate::settings::units::get_unit_setting(ship).skills.contains(&crate::types::SkillType::Carry);
+    let passenger = carries.then(|| crate::settings::technology::tribe_unit(UnitType::Warrior, tribe));
+    (ship, passenger)
+}
+
 pub fn capture_ruin(
     state: &mut GameState,
     tile_idx: i32,
@@ -692,33 +702,28 @@ pub fn capture_ruin(
                 undos.push(discover_tiles(state, pov_id, None, Some(revealed)));
             }
             RuinsRewardType::Swordsman => {
+                let tribe_type = state.tribes.get(&pov_id).map(|t| t.tribe_type).unwrap_or_default();
                 if is_water {
                     // Veteran Rammer
-                    if let Ok(res) = crate::actions::units::summon_unit(
-                        state,
-                        UnitType::Rammership,
-                        tile_idx,
-                        false,
-                        false,
-                    ) {
+                    let (ship, passenger) = ruin_ship(tribe_type);
+                    if let Ok(res) =
+                        crate::actions::units::summon_unit(state, ship, tile_idx, false, false)
+                    {
                         undos.push(res.undo);
                         if let Some(u) = crate::functions::get_unit_at_mut(state, tile_idx) {
                             u.veteran = true;
                             u.health = crate::functions::get_unit_max_health(u);
-                            u.passenger_type = Some(UnitType::Warrior);
+                            if passenger.is_some() {
+                                u.passenger_type = passenger;
+                            }
                         }
-                        undos.push(score_ruin_passenger(state, pov_id, UnitType::Warrior));
+                        if let Some(p) = passenger {
+                            undos.push(score_ruin_passenger(state, pov_id, p));
+                        }
                     }
                 } else {
-                    let unit_type = if let Some(t) = state.tribes.get(&pov_id) {
-                        if t.tribe_type == TribeType::Cymanti {
-                            UnitType::Mantis
-                        } else {
-                            UnitType::Swordsman
-                        }
-                    } else {
-                        UnitType::Swordsman
-                    };
+                    let unit_type =
+                        crate::settings::technology::tribe_unit(UnitType::Swordsman, tribe_type);
                     if let Ok(res) =
                         crate::actions::units::summon_unit(state, unit_type, tile_idx, false, false)
                     {
@@ -864,8 +869,10 @@ pub fn capture_ruin(
     }
 
     // 5. Units (Veteran Swordsman or Rammer)
+    let ruin_tribe = state.tribes.get(&pov_id).map(|t| t.tribe_type).unwrap_or_default();
     if is_water {
         // Veteran Rammer (carrying Warrior)
+        let (ship, passenger) = ruin_ship(ruin_tribe);
         possible_rewards.push(Box::new(move |s: &mut GameState| -> UndoCallback {
             let mut undos = Vec::new();
             if s.settings._verbose {
@@ -873,13 +880,7 @@ pub fn capture_ruin(
                     .push("Ruin reward: Veteran Rammer (Warrior)! ⛵".to_string());
             }
 
-            match crate::actions::units::summon_unit(
-                s,
-                UnitType::Rammership,
-                tile_idx,
-                false,
-                false,
-            ) {
+            match crate::actions::units::summon_unit(s, ship, tile_idx, false, false) {
                 Ok(res) => {
                     undos.push(res.undo);
                     // Make veteran and add passenger
@@ -890,7 +891,9 @@ pub fn capture_ruin(
 
                         u.veteran = true;
                         u.health = crate::functions::get_unit_max_health(u);
-                        u.passenger_type = Some(UnitType::Warrior);
+                        if passenger.is_some() {
+                            u.passenger_type = passenger;
+                        }
 
                         undos.push(Box::new(move |st: &mut GameState| {
                             if let Some(u) = crate::functions::get_unit_at_mut(st, tile_idx) {
@@ -899,7 +902,9 @@ pub fn capture_ruin(
                                 u.passenger_type = old_pass;
                             }
                         }) as UndoCallback);
-                        undos.push(score_ruin_passenger(s, pov_id, UnitType::Warrior));
+                        if let Some(p) = passenger {
+                            undos.push(score_ruin_passenger(s, pov_id, p));
+                        }
                     }
                 }
                 Err(_) => {}
@@ -908,15 +913,7 @@ pub fn capture_ruin(
         }) as RuinRewardFn);
     } else {
         // Veteran Swordsman
-        let unit_type = if let Some(t) = state.tribes.get(&pov_id) {
-            if t.tribe_type == TribeType::Cymanti {
-                UnitType::Mantis
-            } else {
-                UnitType::Swordsman
-            }
-        } else {
-            UnitType::Swordsman
-        };
+        let unit_type = crate::settings::technology::tribe_unit(UnitType::Swordsman, ruin_tribe);
 
         possible_rewards.push(Box::new(move |s: &mut GameState| -> UndoCallback {
             let mut undos = Vec::new();

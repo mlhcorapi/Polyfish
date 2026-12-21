@@ -50,6 +50,7 @@ pub fn remove_unit_counted(
     };
 
     let mut undos: Vec<UndoCallback> = Vec::new();
+    let removed_unit_type = removed_unit.unit_type;
 
     // Fog memory: witnesses saw the unit die — clear their ghost here (real moves only).
     if state.settings._are_you_sure {
@@ -264,13 +265,19 @@ pub fn remove_unit_counted(
         }
     }));
 
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a unit with Tentacles that dies or is disbanded lets go
+    // of its tiles (polytopia-sim's `kill_unit` and disband).
+    if crate::actions::tentacles::has_tentacles(removed_unit_type) {
+        undos.push(crate::actions::tentacles::update_tentacles(state));
+    }
+
     crate::actions::chain_undos(undos)
 }
 
 /// Stomp: damage every enemy unit next to `to_tile_idx` with half the stomping unit's attack, rounded down; a Poison
 /// stomper also poisons them. Rules v123 (Polytopia-Bot plan 11, row U14): also run when a Giant embarks and becomes a
 /// Juggernaut (T3's `relocate_one`), so it lives in its own function.
-fn stomp_area(
+pub(crate) fn stomp_area(
     state: &mut GameState,
     unit_owner: PlayerId,
     unit_idx: usize,
@@ -281,10 +288,11 @@ fn stomp_area(
     let adjacent_tiles = get_adjacent_indices(state, to_tile_idx, 1);
 
     // Attacker stats (refetching to get current health/max_health from state)
-    let (atk_atk, atk_health, atk_max_health) = {
+    let (full, atk_atk, atk_health, atk_max_health) = {
         let tribe = state.tribes.get(&unit_owner).unwrap();
         let unit = tribe.units.get(unit_idx).unwrap();
         (
+            has_skill(unit.unit_type, SkillType::Tentacles),
             crate::functions::get_unit_attack(state, unit),
             unit.health,
             crate::functions::get_unit_max_health(unit),
@@ -351,8 +359,9 @@ fn stomp_area(
                     def_bonus,
                 );
 
-                // Stomp deals 50% damage, rounded down (same internal logic)
-                let damage = combat.splash_damage.floor();
+                // Stomp deals 50% damage, rounded down (same internal logic). Rules v123 (Polytopia-Bot plan 11 amendment
+                // 3, Aquarion): Tentacles deal the full damage (polytopia-sim's `area_damage`).
+                let damage = if full { combat.attack_damage } else { combat.splash_damage.floor() };
 
                 (damage, def_health - damage <= 0.0, target_hidden)
             };
@@ -586,6 +595,11 @@ pub fn step_unit_as(
         ));
     }
 
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a unit that reaches a Tentacle tile takes a hit from the
+    // enemy tentacle unit next to it, its damage fixed now, before the unit embarks (polytopia-sim's `tentacle_hit`); the
+    // hit lands at the end of the step.
+    let tentacle_hit = crate::actions::tentacles::tentacle_hit(state, unit_owner, unit_idx, to_tile_idx);
+
     // Algae: Auto-spawn algae on water/ocean tiles. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti):
     // polytopia-sim's `algae_trail`, the Living Island's trail: every water or ocean tile without Algae on the way,
     // the one it leaves included (a move's whole path; a push or an advance from and to), gets Algae with no fruit
@@ -619,7 +633,9 @@ pub fn step_unit_as(
 
     // Stomp: Deal damage to adjacent enemies (Plus formation) after moving. Rules v123 (Polytopia-Bot plan 11, phase
     // 4, found by the rules gate): not after a push, which skips the arrival abilities (T3's `relocate_as`).
-    if !pushed && has_skill(old_type, SkillType::Stomp) {
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): Tentacles hit the neighbours too, with full damage
+    // (polytopia-sim's `area_damage`).
+    if !pushed && (has_skill(old_type, SkillType::Stomp) || has_skill(old_type, SkillType::Tentacles)) {
         undos.push(stomp_area(
             state,
             unit_owner,
@@ -627,20 +643,6 @@ pub fn step_unit_as(
             to_tile_idx,
             has_skill(old_type, SkillType::Poison),
         ));
-    }
-
-    // AutoFlood
-    if has_skill(old_type, SkillType::AutoFlood) {
-        if let Some(tile) = state.tiles.get_mut(&to_tile_idx) {
-            if !tile.is_flooded() {
-                tile.effects.insert(TileEffect::Flooded);
-                undos.push(Box::new(move |s| {
-                    if let Some(t) = s.tiles.get_mut(&to_tile_idx) {
-                        t.effects.remove(&TileEffect::Flooded);
-                    }
-                }));
-            }
-        }
     }
 
     // AutoFreeze. Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris; polytopia-sim's `do_move`): a move that is
@@ -899,6 +901,27 @@ pub fn step_unit_as(
         }
     }));
 
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): the rest of the move action, in polytopia-sim's order
+    // (`tentacle_hit_then_bubble_step`, `drop_bubble_on_dry_land`, `update_tentacles`): the bubble step is judged before
+    // the tentacle hit lands and given after it; an Amphibious unit with Bubble that ends on dry land loses it; a unit
+    // with Tentacles moves its Tentacle tiles. A unit the hit kills does nothing more.
+    let bubble_due = crate::actions::flood::bubble_step_due(state, unit_owner, unit_idx);
+    let mut alive = true;
+    if let Some(hit) = tentacle_hit {
+        let (undo, dead) = crate::actions::tentacles::land_tentacle_hit(state, to_tile_idx, hit);
+        undos.push(undo);
+        alive = !dead;
+    }
+    if alive {
+        if bubble_due {
+            undos.push(crate::actions::try_add_effect(state, unit_owner, unit_idx, UnitEffect::Bubble));
+        }
+        undos.push(crate::actions::flood::drop_bubble_on_dry_land(state, unit_owner, unit_idx));
+    }
+    if has_skill(old_type, SkillType::Tentacles) {
+        undos.push(crate::actions::tentacles::update_tentacles(state));
+    }
+
     // Segment chain following: Move child to parent's old position. Rules v123 (Polytopia-Bot plan 11 amendment 3,
     // Cymanti): only when it is no longer next to the tile its leader reached (polytopia-sim's `followers_follow`); a
     // follower that stays keeps its own tail in place.
@@ -906,6 +929,7 @@ pub fn step_unit_as(
         state
             .tribes
             .get(&unit_owner)
+            .filter(|_| alive)
             .and_then(|t| t.units.get(unit_idx))
             .and_then(|u| u.child_unit_idx)
     } {
@@ -933,6 +957,13 @@ pub fn step_unit_as(
                 child.attacked = attacked;
             }
         }
+    }
+
+    // AutoFlood. Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): the last part of the move, a push or an advance
+    // (polytopia-sim's `flood_tile_action`): a floodable tile floods, the connections are updated and the unit gets the
+    // bubble step. Before, the tile flooded at once, before the rest of the move, whatever its terrain.
+    if alive && has_skill(old_type, SkillType::AutoFlood) {
+        undos.push(crate::actions::flood::flood_tile_action(state, unit_owner, to_tile_idx));
     }
 
     crate::actions::chain_undos(undos)
@@ -1021,6 +1052,8 @@ pub fn attack_unit(
     let mut undos: Vec<UndoCallback> = Vec::new();
     // Whether the attacker advanced onto the dead defender's tile.
     let mut advanced = false;
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): an advance onto a Tentacle tile can kill the attacker.
+    let mut attacker_lost = false;
 
     // Get attacker stats
     let (atk_atk, atk_health, atk_max_health, atk_skills, atk_type, atk_coords) = {
@@ -1490,9 +1523,14 @@ pub fn attack_unit(
                     true,
                 ));
                 advanced = true;
+                attacker_lost = !state
+                    .tribes
+                    .get(&attacker_owner)
+                    .and_then(|t| t.units.get(attacker_idx))
+                    .is_some_and(|u| u.coords.idx == def_coords);
             }
         }
-        if atk_skills.contains(&SkillType::Eat) {
+        if atk_skills.contains(&SkillType::Eat) && !attacker_lost {
             undos.push(eat(state, attacker_owner, attacker_idx, atk_coords, def_coords, &chain_before));
         }
     } else {
@@ -1609,6 +1647,7 @@ pub fn attack_unit(
     // Rules v123 (Polytopia-Bot plan 11, row U6): after a kill, Persist leaves the unit able to attack only when it
     // has another target from where it now stands (T3's `military::attack`).
     let persist_target = defender_health_after <= 0.0
+        && !attacker_lost
         && state
             .tribes
             .get(&attacker_owner)
@@ -1616,7 +1655,7 @@ pub fn attack_unit(
             .is_some_and(|u| has_skill(u.unit_type, SkillType::Persist) && persist_has_target(state, u));
 
     // End attacker's turn (unless Persist allows chain attacks or DoubleAttack allows second attack)
-    if let Some(tribe) = state.tribes.get_mut(&attacker_owner) {
+    if let Some(tribe) = state.tribes.get_mut(&attacker_owner).filter(|_| !attacker_lost) {
         if let Some(unit) = tribe.units.get_mut(attacker_idx) {
             let old_attacked = unit.attacked;
             let old_moved = unit.moved;
@@ -2005,6 +2044,12 @@ pub fn spawn_unit(
         }
     }
 
+    // 4. Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a new unit with Tentacles holds the tiles around it
+    // (polytopia-sim's `spawn_unit`).
+    if crate::actions::tentacles::has_tentacles(unit_type) {
+        undos.push(crate::actions::tentacles::update_tentacles(state));
+    }
+
     crate::actions::chain_undos(undos)
 }
 
@@ -2173,10 +2218,15 @@ pub fn infiltration_spawn_order(state: &GameState, owner: PlayerId, city_idx: i3
         let water = matches!(terrain, TerrainType::Water | TerrainType::Ocean);
         let structure = crate::functions::get_structure_type_at(state, i);
         let bridge = structure == Some(StructureType::Bridge);
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): Aqua Base unlocks water and Marine Life ocean.
         let standable = (terrain != TerrainType::Mountain || has(TechnologyType::Climbing))
             && (bridge
-                || ((terrain != TerrainType::Water || has(TechnologyType::Fishing))
-                    && (terrain != TerrainType::Ocean || has(TechnologyType::Sailing))));
+                || ((terrain != TerrainType::Water
+                    || has(TechnologyType::Fishing)
+                    || has(TechnologyType::AquaBase))
+                    && (terrain != TerrainType::Ocean
+                        || has(TechnologyType::Sailing)
+                        || has(TechnologyType::MarineLife))));
         let explored = !state.settings._fow || tile.explorers.contains(&owner);
         if !ruled || get_true_unit_at(state, i).is_some() || !standable || !explored {
             continue;
@@ -2316,15 +2366,18 @@ pub fn infiltrate_city(
         }));
     }
 
-    // 4. The Daggers.
+    // 4. The Daggers. Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): the tribe's own Dagger (Aquarion's
+    // Mermaid Dagger), which a water tile takes aboard a Pirate only if it cannot swim (polytopia-sim's infiltration).
     let order = infiltration_spawn_order(state, unit_owner, target_city_idx);
+    let tribe_type = state.tribes.get(&unit_owner).map(|t| t.tribe_type).unwrap_or_default();
+    let land = crate::settings::technology::tribe_unit(UnitType::Dagger, tribe_type);
     for &at in order.iter().take(count) {
         let on_water = state.tiles.get(&at).is_some_and(|t| t.is_water_terrain())
             && crate::functions::get_structure_type_at(state, at) != Some(StructureType::Bridge);
-        let kind = if on_water {
+        let kind = if on_water && !has_skill(land, SkillType::Float) {
             UnitType::Pirate
         } else {
-            UnitType::Dagger
+            land
         };
         if let Ok(res) = summon_unit(state, kind, at, false, true) {
             undos.push(res.undo);

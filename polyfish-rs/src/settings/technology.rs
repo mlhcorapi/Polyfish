@@ -538,6 +538,44 @@ pub fn get_unlocked_units(tech_type: TechnologyType, tribe: TribeType) -> Vec<Un
     units
 }
 
+/// The unit `tribe` gets in place of the regular `unit`: polytopia-sim's `tribe_unit_name` over the rules' `unit_overrides`
+/// (rules v123, Polytopia-Bot plan 11 amendment 3). The ruins' veteran Swordsman, Rammer and its Warrior use it.
+pub fn tribe_unit(unit: UnitType, tribe: TribeType) -> UnitType {
+    use TribeType as T;
+    use UnitType as U;
+    match (tribe, unit) {
+        (T::Aquarion, U::Warrior) => U::MermaidWarrior,
+        (T::Aquarion, U::Archer) => U::MermaidArcher,
+        (T::Aquarion, U::Swordsman) => U::MermaidSwordsman,
+        (T::Aquarion, U::Defender) => U::MermaidDefender,
+        (T::Aquarion, U::Cloak) => U::MermaidCloak,
+        (T::Aquarion, U::Dagger) => U::MermaidDagger,
+        (T::Aquarion, U::Bomber) => U::Jelly,
+        (T::Aquarion, U::Rammership) => U::Shark,
+        (T::Aquarion, U::Catapult) => U::Aquapult,
+        (T::Aquarion, U::MindBender) => U::Siren,
+        (T::Aquarion, U::Rider) => U::Amphibian,
+        (T::Aquarion, U::Giant) => U::Crab,
+        (T::Cymanti, U::Archer) => U::Phychi,
+        (T::Cymanti, U::Bomber) => U::LivingIsland,
+        (T::Cymanti, U::Catapult) => U::Exida,
+        (T::Cymanti, U::Cloak) => U::Moth,
+        (T::Cymanti, U::Dagger) | (T::Cymanti, U::Pirate) => U::InsectEgg,
+        (T::Cymanti, U::Defender) => U::Kiton,
+        (T::Cymanti, U::Giant) => U::Centipede,
+        (T::Cymanti, U::Knight) => U::Doomux,
+        (T::Cymanti, U::MindBender) => U::Shaman,
+        (T::Cymanti, U::Rammership) => U::Boomchi,
+        (T::Cymanti, U::Rider) => U::Hexapod,
+        (T::Cymanti, U::Scoutship) => U::Raychi,
+        (T::Cymanti, U::Swordsman) => U::Mantis,
+        (T::Nature, U::Giant) => U::DragonEgg,
+        (T::Polaris, U::Archer) => U::IceArcher,
+        (T::Polaris, U::Giant) => U::Gaami,
+        (_, u) => u,
+    }
+}
+
 /// Check if a standard unit type is replaced for a specific tribe
 pub fn is_unit_replaced_for_tribe(unit: UnitType, tribe: TribeType) -> bool {
     use TribeType as T;

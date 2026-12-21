@@ -1210,10 +1210,18 @@ fn generate_attack_moves(
         }
 
         let range = get_unit_setting(unit.unit_type).range;
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a Drench unit (the Aquapult, from version 105) can
+        // attack every explored tile in range that can flood, whatever stands on it (polytopia-sim's `attack_options`).
+        let drench =
+            state.settings.version > 104 && crate::functions::has_skill(unit, SkillType::Drench);
 
         // Check all tiles in range
         for target_idx in adjacent_indices(state.settings.size, from_idx, range) {
             if !explored(target_idx) {
+                continue;
+            }
+            if drench && crate::actions::flood::floodable(state, target_idx) {
+                moves.push(Box::new(AttackMove::new(from_idx, target_idx)));
                 continue;
             }
             if let Some(enemy) = occupied.enemy_at(state, target_idx, unit.owner) {

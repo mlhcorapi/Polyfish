@@ -259,6 +259,16 @@ pub fn claim_territory(
 }
 
 /// Capture a city or village
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a captured city's or village's tile floods for a tribe
+/// with the Flooded ability (Aquarion) and drains for any other (polytopia-sim's capture). Before, it kept its effects.
+fn capture_flood(state: &mut GameState, player: PlayerId, tile_idx: i32) -> UndoCallback {
+    if crate::actions::flood::has_flooded_ability(state, player) {
+        crate::actions::flood::flood_tile(state, tile_idx)
+    } else {
+        crate::actions::flood::drain_tile(state, tile_idx)
+    }
+}
+
 pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback, String> {
     use crate::functions::get_square_indices;
     use crate::states::CityState;
@@ -447,6 +457,7 @@ pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback
             // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris; polytopia-sim's `capture_climate`): Polaris
             // freezes the city's tiles, any other tribe takes the Polaris climate back from its land.
             undos.push(crate::actions::freeze::capture_climate(state, pov_id, tile_idx));
+            undos.push(capture_flood(state, pov_id, tile_idx));
             // Rules v123 (Polytopia-Bot plan 11, phase 4, found by the rules gate): the captor explores the whole square
             // of the city's border radius, tiles another city rules included (T3's `capture::city`, "get city area").
             let radius = city.border_size.max(1);
@@ -562,6 +573,7 @@ pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback
         ));
         // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): as for a city.
         undos.push(crate::actions::freeze::capture_climate(state, pov_id, tile_idx));
+        undos.push(capture_flood(state, pov_id, tile_idx));
         undos.push(discover_tiles(state, pov_id, None, Some(territory)));
 
         // Refresh connection for capturer
