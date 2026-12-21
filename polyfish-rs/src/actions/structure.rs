@@ -86,7 +86,9 @@ pub fn create_structure(
     // The recompute credits the owner of the city holding the tile, so credit
     // that player here rather than whoever is to move (#40).
     let score_gain = structure_score;
-    if score_gain > 0 {
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, found by the registered special set): the Ice Bank is unique too
+    // (polytopia-sim's ability `unique`), so its builder records it, scoring nothing.
+    if score_gain > 0 || structure_type == StructureType::IceBank {
         // Undo removes the entry only if this build added it: a second temple must
         // not erase the first (mlhcorapi fork: fix for undo losing a temple).
         let newly_recorded = state
@@ -100,6 +102,8 @@ pub fn create_structure(
                 }
             }));
         }
+    }
+    if score_gain > 0 {
         if let Some(score_owner) = structure_score_owner(state, idx) {
             if let Some(tribe) = state.tribes.get_mut(&score_owner) {
                 tribe.score += score_gain;
@@ -471,13 +475,17 @@ pub fn build_structure(
         undos.push(spend_stars(state, cost));
     }
 
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, found by the registered special set): every build ends with the
+    // Ice Banks' level check (polytopia-sim's `Command::Build`), so a new Ice Bank takes the live level at once.
     if structure_type == StructureType::Algae {
         undos.push(build_algae(state, idx));
+        undos.push(crate::actions::freeze::check_ice_bank_levels(state));
         return chain_undos(undos);
     }
     if structure_type == StructureType::Canal {
         undos.push(build_canal(state, idx));
         undos.push(sync_sanctuaries_around(state, idx));
+        undos.push(crate::actions::freeze::check_ice_bank_levels(state));
         return chain_undos(undos);
     }
     if structure_type == StructureType::Fertilize {
@@ -486,6 +494,7 @@ pub fn build_structure(
             idx,
             Some(crate::types::ResourceType::Crop),
         ));
+        undos.push(crate::actions::freeze::check_ice_bank_levels(state));
         return chain_undos(undos);
     }
 
@@ -498,6 +507,7 @@ pub fn build_structure(
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): the build's surrounding-area check levels the Sanctuaries
     // on and around the tile (polytopia-sim's `build_level_ups`).
     undos.push(sync_sanctuaries_around(state, idx));
+    undos.push(crate::actions::freeze::check_ice_bank_levels(state));
 
     chain_undos(undos)
 }

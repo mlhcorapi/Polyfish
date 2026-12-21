@@ -794,8 +794,10 @@ fn path_step_cost(state: &GameState, unit: &UnitState, aquatic: bool, fly: bool,
     if !aquatic && !fly && own_port {
         return 1000;
     }
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion's registered set): Creep does not pass the zone of
+    // control here either (polytopia-sim's movement cost checks it before Creep, as `is_terminal` does), so a
+    // Centipede's path goes round it. Before, Creep ignored it in the path.
     let ignores_zoc = settings.skills.contains(&SkillType::Infiltrate)
-        || creep
         || settings.skills.contains(&SkillType::Sneak)
         || unit.effects.contains(&UnitEffect::Invisible);
     if !ignores_zoc && is_adjacent_to_enemy(state, to, unit.owner, None) {
@@ -1277,9 +1279,12 @@ fn is_steppable(
 
     // SkillType::Water units can only move on water/ocean/flooded tiles, and (Rules v123, Polytopia-Bot plan 11
     // amendment 3, Cymanti) onto a city or village, as polytopia-sim's `terrain_accessible` lets any unit.
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion's registered set): and onto any tile with Algae, Ice
+    // included, since polytopia-sim's wetland is a Flooded or Algae effect whatever the terrain.
     if settings.skills.contains(&SkillType::Water) {
         let is_water_like = matches!(terrain, TerrainType::Water | TerrainType::Ocean)
             || tile.is_flooded()
+            || tile.is_algae()
             || get_structure_type_at(state, idx) == Some(StructureType::Village);
         if !is_water_like {
             return false;

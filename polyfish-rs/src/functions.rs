@@ -428,11 +428,10 @@ pub fn get_defense_bonus(state: &GameState, unit: &UnitState) -> f32 {
 
     let bonus = match tile.terrain_type {
         TerrainType::Water | TerrainType::Ocean => {
-            let aquatism = crate::settings::technology::resolve_tech_for_tribe(
-                TechnologyType::Aquatism,
-                tribe.tribe_type,
-            );
-            if crate::settings::technology::has_technology(&tribe.tech_vanilla, aquatism) {
+            // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion's registered set): Aquatism itself, not a
+            // tribe's replacement (polytopia-sim's tech data: Polaris's Polarism unlocks no defence bonus). Before,
+            // Polarism gave Polaris units 1.5 on water.
+            if crate::settings::technology::has_technology(&tribe.tech_vanilla, TechnologyType::Aquatism) {
                 1.5
             } else {
                 1.0

@@ -161,19 +161,11 @@ pub(super) fn generate_build_moves_with_occupancy(
                 }
             }
 
-            if settings.limited_per_tribe {
-                let already_built = tribe.cities.iter().any(|c| {
-                    c._territory.iter().any(|&t_idx| {
-                        if let Some(s) = crate::functions::get_structure_at(state, t_idx) {
-                            s.structure_type == struct_type
-                        } else {
-                            false
-                        }
-                    })
-                });
-                if already_built {
-                    continue;
-                }
+            // Rules v123 (Polytopia-Bot plan 11 amendment 3, found by the registered special set): a unique building (the
+            // Ice Bank) is offered until its player has built one, standing or not (polytopia-sim's `unique`). Before,
+            // until one stood in the player's territory.
+            if settings.limited_per_tribe && tribe.built_unique_improvements.contains(&struct_type) {
+                continue;
             }
 
             if is_structure_unlocked(tribe, struct_type) {

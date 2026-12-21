@@ -862,6 +862,13 @@ pub fn process_end_turn_effects(state: &mut GameState, _player_id: PlayerId) -> 
                 undos.push(crate::actions::structure::destroy_structure(
                     state, tile_index,
                 ));
+                // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion's registered set): the neighbour-given levels
+                // are stored, as after a Destroy (polytopia-sim's `do_destroy` ends with the surrounding-area check, so a
+                // Clathrus next to a decomposed Fungi drops at once). Before, they waited for the next build.
+                undos.push(crate::actions::structure::sync_production_levels(state));
+                undos.push(crate::actions::structure::sync_sanctuaries_around(
+                    state, tile_index,
+                ));
             }
         }
     }
