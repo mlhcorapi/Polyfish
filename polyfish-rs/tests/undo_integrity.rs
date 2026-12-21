@@ -137,6 +137,14 @@ fn test_simulate_undo_integrity_elyrion() {
     fuzz_undo(vec![TribeType::Elyrion, TribeType::Bardur], 20);
 }
 
+// The same probe with Cymanti against Bardur over 20 turns (Polytopia-Bot plan 11 amendment 3: poison, spores, the
+// Cymanti buildings, Swarm, Explode, the Centipede's chain and the end-of-turn heals).
+#[test]
+#[ignore]
+fn test_simulate_undo_integrity_cymanti() {
+    fuzz_undo(vec![TribeType::Cymanti, TribeType::Bardur], 20);
+}
+
 fn fuzz_undo(tribes: Vec<TribeType>, max_turns: i32) {
     for game_seed in 0..30i64 {
         let gen_settings = polyfish::mapgen::MapGenSettings {
