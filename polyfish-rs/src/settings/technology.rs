@@ -424,8 +424,12 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             unlocks_ability: Some(AbilityType::Destroy),
             ..Default::default()
         },
-        // In no tribe's tree (the game's data lists it, no tribe's `tech_overrides` uses it).
-        FreeDiving => TechnologySetting::default(),
+        // In no tribe's tree (the game's data lists it, no tribe's `tech_overrides` uses it). Still tagged Aquarion's, as
+        // before, so it stays out of the standard tree that tribe-free settings make up; nothing leads to it.
+        FreeDiving => TechnologySetting {
+            tribe_type: Some(TribeType::Aquarion),
+            ..Default::default()
+        },
 
         // Elyrion replacement
         ForestMagic => TechnologySetting {
