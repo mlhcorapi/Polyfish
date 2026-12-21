@@ -616,13 +616,10 @@ fn road_edge_with(
 /// Polytopia-Bot plan 13, S3: one search's answers to a pure per-tile check (0 not asked yet, 1 no, 2 yes), each made
 /// the first time the search asks for that tile. Nothing changes the state during a search, so a kept answer is the
 /// check's own. A tile outside the array is asked every time.
-struct TileAnswers(Vec<u8>);
+/// The answers sit in a slice of one allocation that the search makes for all of them.
+struct TileAnswers<'a>(&'a mut [u8]);
 
-impl TileAnswers {
-    fn new(n: usize) -> Self {
-        Self(vec![0; n])
-    }
-
+impl TileAnswers<'_> {
     #[inline]
     fn get(&mut self, idx: i32, check: impl FnOnce() -> bool) -> bool {
         let Some(slot) = usize::try_from(idx).ok().and_then(|i| self.0.get_mut(i)) else {
@@ -658,9 +655,12 @@ fn compute_reachable_tiles(
     let effective_movement = crate::functions::get_unit_movement(state, unit) as f32;
     let source = unit.coords.idx;
     let mut reachable: Vec<Option<f32>> = vec![None; n];
-    let mut steppable = TileAnswers::new(n);
-    let mut terminal = TileAnswers::new(n);
-    let mut roads = TileAnswers::new(n);
+    let mut answers = vec![0u8; 3 * n];
+    let (steppable, rest) = answers.split_at_mut(n);
+    let (terminal, roads) = rest.split_at_mut(n);
+    let mut steppable = TileAnswers(steppable);
+    let mut terminal = TileAnswers(terminal);
+    let mut roads = TileAnswers(roads);
     let mut open_list = std::collections::BinaryHeap::new();
 
     open_list.push(ReachableNode {
@@ -833,8 +833,10 @@ fn compute_reachable_tiles_reference(
 /// reference Dijkstra).
 ///
 /// Polytopia-Bot plan 13, S3: each tile's `is_steppable`, zone of control and `is_roadpath_and_usable` are asked once
-/// per search ([`TileAnswers`]), and both checks skip the tiles no unit stands on ([`OccupiedTiles`], as the legal
-/// list's step search does); the search is otherwise `compute_shortest_path_reference`'s, step for step.
+/// per search ([`TileAnswers`]), `is_steppable` skips the tiles no unit stands on ([`OccupiedTiles`], as the legal list's
+/// step search does), the zone of control reads a table of the tiles that exert one, built once per search, and the
+/// sorted open list is a heap with the same order ([`OpenEntry`]); the search is otherwise
+/// `compute_shortest_path_reference`'s, step for step.
 pub fn compute_shortest_path(
     state: &GameState,
     unit: &UnitState,
@@ -850,30 +852,41 @@ pub fn compute_shortest_path(
     let settings = get_unit_setting(unit.unit_type);
     let aquatic = settings.skills.contains(&SkillType::Float);
     let fly = settings.skills.contains(&SkillType::Fly);
-    let mut steppable = TileAnswers::new(n);
-    let mut zocs = TileAnswers::new(n);
-    let mut roads = TileAnswers::new(n);
+    // One allocation for the kept answers and the zone-of-control sources, one for the costs and the links.
+    let mut flags = vec![0u8; 4 * n];
+    let (steppable, rest) = flags.split_at_mut(n);
+    let (zocs, rest) = rest.split_at_mut(n);
+    let (roads, sources) = rest.split_at_mut(n);
+    let mut steppable = TileAnswers(steppable);
+    let mut zocs = TileAnswers(zocs);
+    let mut roads = TileAnswers(roads);
     // The tiles units stand on, read once: a tile no unit stands on holds no unit for `is_steppable` and no enemy for
     // the zone of control, so the checks answer as with `None`.
     let occupied = OccupiedTiles::new(state);
+    zoc_sources(state, unit.owner, sources);
+    let sources = &*sources;
+    let zoc_at = |i: i32| zoc_from_sources(size, sources, i);
     let (tx, ty) = (target_idx % size, target_idx / size);
     let dist = |i: i32| {
         let (dx, dy) = (tx - i % size, ty - i / size);
         ((dy * dy + dx * dx) as f32).sqrt()
     };
-    let mut cost_so_far = vec![0i32; n];
-    let mut came_from = vec![-1i32; n];
-    // Sorted open list: pop the lowest priority; equal priorities in insertion order.
-    let mut open: std::collections::VecDeque<(f32, i32)> = std::collections::VecDeque::new();
-    let push = |open: &mut std::collections::VecDeque<(f32, i32)>, prio: f32, i: i32| {
-        let at = open.partition_point(|&(p, _)| p <= prio);
-        open.insert(at, (prio, i));
+    let mut links = vec![0i32; 2 * n];
+    let (cost_so_far, came_from) = links.split_at_mut(n);
+    came_from.fill(-1);
+    // The open list: the lowest priority first, equal priorities in the order they were pushed, as the reference's
+    // sorted list (inserted after its equal entries) gives them. Priorities are finite and not negative.
+    let mut open: std::collections::BinaryHeap<OpenEntry> = std::collections::BinaryHeap::new();
+    let mut pushed = 0u32;
+    let mut push = |open: &mut std::collections::BinaryHeap<OpenEntry>, prio: f32, idx: i32| {
+        open.push(OpenEntry { prio, order: pushed, idx });
+        pushed += 1;
     };
     let (sx, sy) = (source % size, source / size);
     push(&mut open, ((tx - sx).abs() + (ty - sy).abs()) as f32, source);
     let mut found = false;
     for _ in 0..1000 {
-        let Some((_, at)) = open.pop_front() else { break };
+        let Some(OpenEntry { idx: at, .. }) = open.pop() else { break };
         if at == target_idx {
             found = true;
             break;
@@ -901,7 +914,7 @@ pub fn compute_shortest_path(
                         fly,
                         at,
                         dest,
-                        &mut |i| zocs.get(i, || is_adjacent_to_enemy(state, i, unit.owner, Some(&occupied))),
+                        &mut |i| zocs.get(i, || zoc_at(i)),
                         &mut |i| roads.get(i, || is_roadpath_and_usable(state, unit, i)),
                     ) + here;
                     let old = cost_so_far[dest as usize];
@@ -933,6 +946,34 @@ pub fn compute_shortest_path(
         }
     }
     compute_shortest_path_dijkstra(state, unit, target_idx)
+}
+
+/// Polytopia-Bot plan 13, S3: an entry of `compute_shortest_path`'s open list, ordered so that a `BinaryHeap` pops the
+/// lowest priority first and, among equal priorities, the one pushed first.
+struct OpenEntry {
+    prio: f32,
+    order: u32,
+    idx: i32,
+}
+
+impl PartialEq for OpenEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for OpenEntry {}
+
+impl PartialOrd for OpenEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for OpenEntry {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        other.prio.total_cmp(&self.prio).then_with(|| other.order.cmp(&self.order))
+    }
 }
 
 /// Polytopia-Bot plan 13, S3: the search before S3, kept as the oracle of `memo_tests`. The path a commanded move takes, which decides the tiles it explores. Rules v123 (Polytopia-Bot plan 11, row V8):
@@ -1448,9 +1489,33 @@ fn is_adjacent_to_enemy(
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): a tail segment (a unit with a leader) exerts no zone of
     // control (polytopia-sim's `exerts_zoc` from version 115).
     adjacent_indices(state.settings.size, idx, 1).any(|neighbor| {
-        occupied.is_none_or(|tiles| tiles.may_contain(neighbor))
-            && get_enemy_at(state, neighbor, owner).is_some_and(|u| u.parent_unit_idx.is_none())
+        occupied.is_none_or(|tiles| tiles.may_contain(neighbor)) && exerts_zoc_on(state, neighbor, owner)
     })
+}
+
+/// Polytopia-Bot plan 13, S3: marks in `sources` (one byte per tile, all 0) the tiles from which an enemy exerts a zone
+/// of control on `owner`'s units ([`exerts_zoc_on`]): 2 yes, 1 no, 0 no unit. `is_adjacent_to_enemy` asks exactly this
+/// of each neighbour, and a tile no unit stands on exerts none, so [`zoc_from_sources`] answers as it does.
+fn zoc_sources(state: &GameState, owner: PlayerId, sources: &mut [u8]) {
+    for other in state.tribes.values().flat_map(|tribe| &tribe.units) {
+        if let Some(slot) = usize::try_from(other.coords.idx).ok().and_then(|i| sources.get_mut(i))
+            && *slot == 0
+        {
+            *slot = if exerts_zoc_on(state, other.coords.idx, owner) { 2 } else { 1 };
+        }
+    }
+}
+
+/// Polytopia-Bot plan 13, S3: [`is_adjacent_to_enemy`] read from a table [`zoc_sources`] filled.
+#[inline]
+fn zoc_from_sources(size: i32, sources: &[u8], idx: i32) -> bool {
+    adjacent_indices(size, idx, 1).any(|neighbor| sources[neighbor as usize] == 2)
+}
+
+/// Whether the unit at `idx` exerts a zone of control on `owner`'s units (Polytopia-Bot plan 13, S3: taken out of
+/// [`is_adjacent_to_enemy`] for the path search's table of sources).
+fn exerts_zoc_on(state: &GameState, idx: i32, owner: PlayerId) -> bool {
+    get_enemy_at(state, idx, owner).is_some_and(|u| u.parent_unit_idx.is_none())
 }
 
 /// Generate attack moves for a unit
@@ -1758,6 +1823,7 @@ mod memo_tests {
             _ => 1,
         };
         let (mut units, mut reached, mut paths, mut found, mut roads) = (0usize, 0usize, 0usize, 0usize, 0usize);
+        let mut zocs = 0usize;
         for g in 0..16usize {
             let size = if g % 2 == 0 { MapSize::Tiny } else { MapSize::Small };
             let mut game = research::new_match_on(
@@ -1785,6 +1851,14 @@ mod memo_tests {
                     }
                     reached += new.len();
                     roads += (0..n).filter(|&i| is_roadpath_and_usable(state, unit, i)).count();
+                    // The path search's zone-of-control table answers as `is_adjacent_to_enemy` on every tile.
+                    let mut sources = vec![0u8; n as usize];
+                    zoc_sources(state, unit.owner, &mut sources);
+                    for i in 0..n {
+                        let zoc = is_adjacent_to_enemy(state, i, unit.owner, None);
+                        assert_eq!(zoc_from_sources(state.settings.size, &sources, i), zoc, "game {g}: zone at {i}");
+                        zocs += usize::from(zoc);
+                    }
                     if unit.owner != state.settings.current_player_turn_id {
                         continue;
                     }
@@ -1824,8 +1898,8 @@ mod memo_tests {
         }
         eprintln!(
             "memo_tests: {units} unit searches, {reached} reachable tiles, {paths} paths ({found} found), \
-             {roads} usable road tiles seen"
+             {roads} usable road tiles seen, {zocs} tiles in a zone of control"
         );
-        assert!(units > 1000 && paths > 1000 && roads > 100);
+        assert!(units > 1000 && paths > 1000 && roads > 100 && zocs > 100);
     }
 }
