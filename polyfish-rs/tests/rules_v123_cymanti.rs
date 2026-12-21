@@ -438,3 +438,30 @@ fn a_poison_attacker_poisons_survivors_only() {
         }
     }
 }
+
+/// A Living Island leaves Algae, with no fruit, on every water tile of its way, the one it leaves included
+/// (polytopia-sim's `algae_trail`); before, only on the tile it reached. On a row of water it moves from (1, 3) to
+/// (3, 3) and all three tiles get Algae; a Raychi making the same move leaves none.
+#[test]
+fn a_living_island_leaves_an_algae_trail() {
+    for kind in [UnitType::LivingIsland, UnitType::Raychi] {
+        let mut state = board();
+        for x in 0..SIZE {
+            state.tiles.get_mut(&idx(x, 3)).unwrap().terrain_type = TerrainType::Water;
+        }
+        unit(&mut state, 1, idx(1, 3), kind);
+        let mut g = game(state);
+        let _undo = g
+            .play(&Action::Step {
+                source: idx(1, 3),
+                target: idx(3, 3),
+            })
+            .expect("the move");
+        for x in 1..=3 {
+            let at = idx(x, 3);
+            let algae = g.state.tiles[&at].effects.contains(&polyfish::types::TileEffect::Algae);
+            assert_eq!(algae, kind == UnitType::LivingIsland, "{kind:?} at ({x}, 3)");
+            assert!(g.state.resources.get(&at).and_then(|r| r.as_ref()).is_none(), "no fruit");
+        }
+    }
+}

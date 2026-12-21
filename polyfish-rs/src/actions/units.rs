@@ -586,47 +586,31 @@ pub fn step_unit_as(
         ));
     }
 
-    // Algae: Auto-spawn algae on water/ocean tiles
+    // Algae: Auto-spawn algae on water/ocean tiles. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti):
+    // polytopia-sim's `algae_trail`, the Living Island's trail: every water or ocean tile without Algae on the way,
+    // the one it leaves included (a move's whole path; a push or an advance from and to), gets Algae with no fruit
+    // (the Algae spawn build), then the owner's routes and connections are updated. Before, only the tile it reached.
     if has_skill(old_type, SkillType::Algae) {
-        let tile = state.tiles.get(&to_tile_idx);
-        let is_water_like = tile.map_or(false, |t| {
-            matches!(
+        let trail: Vec<i32> = std::iter::once(old_tile_idx).chain(path.iter().copied()).collect();
+        let mut spawned = false;
+        for at in trail {
+            let Some(t) = state.tiles.get_mut(&at) else {
+                continue;
+            };
+            let wet = matches!(
                 t.terrain_type,
                 crate::types::TerrainType::Water | crate::types::TerrainType::Ocean
-            )
-        });
-        let has_algae = tile.map_or(false, |t| t.is_algae());
-
-        if is_water_like && !has_algae {
-            // Convert Water/Ocean to Algae
-            if let Some(t) = state.tiles.get_mut(&to_tile_idx) {
-                t.effects.insert(TileEffect::Algae);
-
+            );
+            if wet && t.effects.insert(TileEffect::Algae) {
+                spawned = true;
                 undos.push(Box::new(move |s| {
-                    if let Some(t) = s.tiles.get_mut(&to_tile_idx) {
+                    if let Some(t) = s.tiles.get_mut(&at) {
                         t.effects.remove(&TileEffect::Algae);
                     }
                 }));
             }
-
-            // Spawn Fruit (according to rework spec, but LivingIsland spawns fruitless algae)
-            if old_type != UnitType::LivingIsland {
-                let resource = crate::states::ResourceState {
-                    resource_type: crate::types::ResourceType::Fruit,
-                };
-                let old_resource = state.resources.get(&to_tile_idx).cloned().flatten();
-                state.resources.insert(to_tile_idx, Some(resource));
-
-                undos.push(Box::new(move |s| {
-                    if let Some(old) = old_resource {
-                        s.resources.insert(to_tile_idx, Some(old));
-                    } else {
-                        s.resources.shift_remove(&to_tile_idx);
-                    }
-                }));
-            }
-
-            // Update connections (Algae acts as road for Cymanti)
+        }
+        if spawned {
             undos.push(crate::actions::connection::update_capital_connections(
                 state, unit_owner,
             ));
