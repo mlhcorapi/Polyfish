@@ -607,6 +607,9 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
             is_super: true,
             skills: skills![S::Grow, S::Dash, S::Fly, S::Escape, S::Scout, S::Static],
             tribe_type: TribeType::Elyrion,
+            // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): bought by an upgrade command too (v28
+            // `upgrades_from`).
+            upgrade_from: Some(U::DragonEgg),
             ..Default::default()
         },
         U::FireDragon => UnitSetting {
@@ -619,10 +622,12 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
             is_super: true,
             skills: skills![S::Dash, S::Fly, S::Splash, S::Scout, S::Static],
             tribe_type: TribeType::Elyrion,
+            upgrade_from: Some(U::BabyDragon),
             ..Default::default()
         },
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): the Polytaur costs 3 (v28), which its score counts.
         U::Polytaur => UnitSetting {
-            cost: 2,
+            cost: 3,
             attack: 3.0,
             movement: 1,
             defense: 1.0,

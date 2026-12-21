@@ -158,6 +158,12 @@ pub fn generate_economic_ability_moves(state: &GameState, moves: &mut Vec<Box<dy
                     continue;
                 }
 
+                // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): Enchant Animal is a build in the game, so a
+                // tile with a building refuses it (polytopia-sim's `can_build_on`).
+                if functions::get_structure_type_at(state, tile_idx).is_some() {
+                    continue;
+                }
+
                 // Check for Game/Animal resource
                 if let Some(Some(resource)) = state.resources.get(&tile_idx).as_ref() {
                     if resource.resource_type == crate::types::ResourceType::Game {

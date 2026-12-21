@@ -2643,15 +2643,28 @@ pub fn upgrade_unit(
     tile_idx: i32,
     target_type: crate::types::UnitType,
 ) -> Result<UndoCallback, String> {
+    let cost = crate::settings::get_unit_setting(target_type).cost;
+    upgrade_unit_paying(state, tile_idx, target_type, cost)
+}
+
+/// [`upgrade_unit`] at a given price: a unit that grows up is an upgrade that costs nothing (polytopia-sim's
+/// `upgrade_unit` with cost 0). Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): the upgraded unit is a new
+/// unit, made this turn, with no kills and no promotion, unless it carries a passenger (a boat's passenger keeps its
+/// own); its damage carries over, as before.
+pub fn upgrade_unit_paying(
+    state: &mut GameState,
+    tile_idx: i32,
+    target_type: crate::types::UnitType,
+    cost: i32,
+) -> Result<UndoCallback, String> {
     use crate::actions::spend_stars;
     use crate::settings::get_unit_setting;
 
-    let settings = get_unit_setting(target_type);
     let mut undos: Vec<UndoCallback> = Vec::new();
 
     // 1. Spend stars
-    if settings.cost > 0 {
-        undos.push(spend_stars(state, settings.cost));
+    if cost > 0 {
+        undos.push(spend_stars(state, cost));
     }
 
     // 2. Find and update unit
@@ -2688,6 +2701,7 @@ pub fn upgrade_unit(
         return Err("Tribe not found".to_string());
     };
 
+    let now = state.settings.turn;
     if let Some(tribe) = state.tribes.get_mut(&unit_owner) {
         if let Some(unit) = tribe.units.get_mut(unit_idx) {
             let old_max_hp = crate::functions::get_unit_max_health(unit);
@@ -2706,6 +2720,13 @@ pub fn upgrade_unit(
             let new_max_hp = crate::functions::get_unit_max_health(unit);
             unit.health = (new_max_hp - damage).max(1.0);
 
+            let (old_created, old_kills, old_veteran) = (unit.created_turn, unit.kills, unit.veteran);
+            if unit.passenger_type.is_none() {
+                unit.created_turn = now;
+                unit.kills = 0;
+                unit.veteran = false;
+            }
+
             // Undo closure data
             let score_to_restore = score_diff;
 
@@ -2714,6 +2735,9 @@ pub fn upgrade_unit(
                     if let Some(u) = t.units.get_mut(unit_idx) {
                         u.unit_type = old_type;
                         u.health = old_health;
+                        u.created_turn = old_created;
+                        u.kills = old_kills;
+                        u.veteran = old_veteran;
                         t.score -= score_to_restore;
                     }
                 }

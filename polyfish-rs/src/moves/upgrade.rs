@@ -50,10 +50,7 @@ impl Move for UpgradeMove {
             return Err("Unit cannot upgrade here".into());
         }
         if let Some(tribe) = state.tribes.get(&pov_id) {
-            if !tribe.tech_vanilla.iter().any(|tech| {
-                crate::settings::technology::get_unlocked_units(tech.tech_type, tribe.tribe_type)
-                    .contains(&self.target_type)
-            }) {
+            if !upgrade_unlocked(tribe, self.target_type) {
                 return Err("Upgrade requires an unlocked unit".into());
             }
             if tribe.stars < settings.cost {
@@ -102,6 +99,19 @@ impl Move for UpgradeMove {
     }
 }
 
+/// The upgrade targets every player unlocks with Basic, besides those its techs unlock: the game's Basic lists the hidden
+/// Baby Dragon and Fire Dragon among its units (polytopia-sim's rules data v28), so any player's Dragon Egg or Baby
+/// Dragon can be upgraded by paying the next stage's cost. Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion).
+const BASIC_UPGRADES: [UnitType; 2] = [UnitType::BabyDragon, UnitType::FireDragon];
+
+/// Whether `tribe` has unlocked `target` as an upgrade target.
+fn upgrade_unlocked(tribe: &crate::states::TribeState, target: UnitType) -> bool {
+    BASIC_UPGRADES.contains(&target)
+        || tribe.tech_vanilla.iter().any(|tech| {
+            crate::settings::technology::get_unlocked_units(tech.tech_type, tribe.tribe_type).contains(&target)
+        })
+}
+
 fn can_upgrade_at(state: &GameState, idx: i32, owner: PlayerId) -> bool {
     state.tiles.get(&idx).is_some_and(|tile| {
         tile.owner == owner || (tile.owner > 0 && is_at_peace(state, owner, tile.owner))
@@ -116,7 +126,7 @@ pub fn generate_upgrade_moves(state: &GameState, moves: &mut Vec<Box<dyn Move>>)
         None => return,
     };
 
-    // Find all upgradable unit types unlocked by researched techs
+    // Find all upgradable unit types unlocked by researched techs, and Basic's hidden ones
     let mut upgradables = Vec::new();
     for tech_state in &tribe.tech_vanilla {
         // We use all researched techs for upgrades, even if not "discovered" (simulation)
@@ -130,18 +140,27 @@ pub fn generate_upgrade_moves(state: &GameState, moves: &mut Vec<Box<dyn Move>>)
             }
         }
     }
+    for u_type in BASIC_UPGRADES {
+        if tribe.stars >= get_unit_setting(u_type).cost && !upgradables.contains(&u_type) {
+            upgradables.push(u_type);
+        }
+    }
 
     if upgradables.is_empty() {
         return;
     }
 
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): any unit the target upgrades from, not only a Raft; not
+    // a segment that follows another (polytopia-sim's `unit_commands`: the unit has no leader).
     for unit in &tribe.units {
-        if unit.unit_type != UnitType::Raft || !can_upgrade_at(state, unit.coords.idx, pov_id) {
+        if unit.parent_unit_idx.is_some() || !can_upgrade_at(state, unit.coords.idx, pov_id) {
             continue;
         }
 
         for &u_type in &upgradables {
-            moves.push(Box::new(UpgradeMove::new(unit.coords.idx, u_type)));
+            if get_unit_setting(u_type).upgrade_from == Some(unit.unit_type) {
+                moves.push(Box::new(UpgradeMove::new(unit.coords.idx, u_type)));
+            }
         }
     }
 }

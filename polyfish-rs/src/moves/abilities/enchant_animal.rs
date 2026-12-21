@@ -54,8 +54,10 @@ impl Move for EnchantAnimalMove {
 
         // 4. Create Polytaur
         let unit_type = crate::types::UnitType::Polytaur;
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): the Polytaur belongs to no city (polytopia-sim's
+        // `trained_unit_home`: a unit a build makes off a city tile has no home after version 110).
         undos.push(crate::actions::units::spawn_unit(
-            state, pov_id, unit_type, tile_idx, false,
+            state, pov_id, unit_type, tile_idx, true,
         ));
 
         Ok(MoveResult {
