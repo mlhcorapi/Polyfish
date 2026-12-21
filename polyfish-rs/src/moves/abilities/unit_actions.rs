@@ -22,15 +22,14 @@ pub fn generate_unit_action_moves_for_unit(
         moves.push(Box::new(PromoteMove::new(idx)));
     }
 
-    // Explode
-    // new change: Explode units can explode even after attacking
-    if functions::has_skill(unit, SkillType::Explode) {
-        let enemies_around = get_adjacent_indices(state, idx, 1)
-            .iter()
-            .any(|&adj| functions::get_enemy_at(state, adj, pov_id).is_some());
-        if enemies_around {
-            moves.push(Box::new(ExplodeMove::new(idx)));
-        }
+    // Explode. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's `can_explode` (version above
+    // 114): a unit that is not frozen and was not trained this turn, or any unit with a leader (a tail segment), with or
+    // without enemies around and whether or not it has moved or attacked. Before, only with an enemy next to it.
+    if functions::has_skill(unit, SkillType::Explode)
+        && !unit.effects.contains(&UnitEffect::Frozen)
+        && (unit.created_turn != state.settings.turn || unit.parent_unit_idx.is_some())
+    {
+        moves.push(Box::new(ExplodeMove::new(idx)));
     }
 
     // Rules v123 (Polytopia-Bot plan 11, row M7): disembark in place, whether or not the boat has moved or attacked.

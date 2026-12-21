@@ -63,44 +63,10 @@ pub fn remove_unit_counted(
         );
     }
 
-    // 0. Drop Spores/Algae if Poisoned
+    // 0. Drop Spores if Poisoned. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): as polytopia-sim's
+    // `kill_unit`, whatever stands on the tile (a disband clears the poison first, so it leaves none).
     if removed_unit.effects.contains(&UnitEffect::Poison) {
-        if let Some(tile) = state.tiles.get(&tile_idx) {
-            let is_water_like = tile.is_water_terrain();
-
-            let has_struct = crate::functions::get_structure_at(state, tile_idx).is_some();
-
-            if is_water_like {
-                if !tile.is_algae() && !has_struct {
-                    // Drop Algae (convert Water/Ocean to Algae)
-                    if let Some(t) = state.tiles.get_mut(&tile_idx) {
-                        t.effects.insert(TileEffect::Algae);
-                        undos.push(Box::new(move |s| {
-                            if let Some(t) = s.tiles.get_mut(&tile_idx) {
-                                t.effects.remove(&TileEffect::Algae);
-                            }
-                        }));
-                    }
-                }
-            } else {
-                // Drop Spores Resource (if no structure)
-                if !has_struct {
-                    let resource = crate::states::ResourceState {
-                        resource_type: crate::types::ResourceType::Spores,
-                    };
-                    let old_res_opt = state.resources.insert(tile_idx, Some(resource));
-
-                    undos.push(Box::new(move |s| match old_res_opt {
-                        Some(r) => {
-                            s.resources.insert(tile_idx, r);
-                        }
-                        None => {
-                            s.resources.shift_remove(&tile_idx);
-                        }
-                    }));
-                }
-            }
-        }
+        undos.push(spawn_spores(state, tile_idx));
     }
 
     // Get unit and passenger cost for score
@@ -168,8 +134,13 @@ pub fn remove_unit_counted(
         }
     }
 
-    // Remove from tribe and update stats
+    // Remove from tribe and update stats. The chain links as they stand, so the undo restores them exactly (re-patching
+    // the shifted indices left a link to the removed unit cleared).
+    let mut links: Option<Vec<(Option<usize>, Option<usize>)>> = None;
     if let Some(tribe) = state.tribes.get_mut(&unit_owner) {
+        if tribe.units.iter().any(|u| u.parent_unit_idx.is_some() || u.child_unit_idx.is_some()) {
+            links = Some(tribe.units.iter().map(|u| (u.parent_unit_idx, u.child_unit_idx)).collect());
+        }
         if unit_idx < tribe.units.len() {
             tribe.units.remove(unit_idx);
 
@@ -202,19 +173,23 @@ pub fn remove_unit_counted(
     // Update killer stats
     // Rules v123 (Polytopia-Bot plan 11, row U3): no experience for a killer that carries units (every boat) or is
     // Static; a boat's passenger keeps the kills it had when it boarded (T3's `military::remove`).
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): a kill with no killing unit (an explosion's) still counts
+    // for the killer's player (polytopia-sim's `perform_attack`).
     let mut killer_xp = false;
-    if let (Some(k_owner), Some(k_idx)) = (killer_owner, killer_idx) {
+    if let Some(k_owner) = killer_owner {
         if let Some(killer_tribe) = state.tribes.get_mut(&k_owner) {
             killer_tribe.kills += 1;
 
             // Adjust index if killer was after removed unit and in the same tribe
-            let adj_k_idx = if k_owner == unit_owner && k_idx > unit_idx {
-                k_idx - 1
-            } else {
-                k_idx
-            };
+            let adj_k_idx = killer_idx.map(|k_idx| {
+                if k_owner == unit_owner && k_idx > unit_idx {
+                    k_idx - 1
+                } else {
+                    k_idx
+                }
+            });
 
-            if let Some(killer_unit) = killer_tribe.units.get_mut(adj_k_idx) {
+            if let Some(killer_unit) = adj_k_idx.and_then(|i| killer_tribe.units.get_mut(i)) {
                 let skills = &get_unit_setting(killer_unit.unit_type).skills;
                 killer_xp = !skills.contains(&SkillType::Carry) && !skills.contains(&SkillType::Static);
                 if killer_xp {
@@ -226,18 +201,20 @@ pub fn remove_unit_counted(
 
     undos.push(Box::new(move |s| {
         // Undo killer stats
-        if let (Some(k_owner), Some(k_idx)) = (killer_owner, killer_idx) {
+        if let Some(k_owner) = killer_owner {
             if let Some(killer_tribe) = s.tribes.get_mut(&k_owner) {
                 killer_tribe.kills -= 1;
 
                 // Adjust index if killer was after removed unit and in the same tribe
-                let adj_k_idx = if k_owner == unit_owner && k_idx > unit_idx {
-                    k_idx - 1
-                } else {
-                    k_idx
-                };
+                let adj_k_idx = killer_idx.map(|k_idx| {
+                    if k_owner == unit_owner && k_idx > unit_idx {
+                        k_idx - 1
+                    } else {
+                        k_idx
+                    }
+                });
 
-                if killer_xp && let Some(killer_unit) = killer_tribe.units.get_mut(adj_k_idx) {
+                if killer_xp && let Some(killer_unit) = adj_k_idx.and_then(|i| killer_tribe.units.get_mut(i)) {
                     killer_unit.kills -= 1;
                 }
             }
@@ -249,20 +226,10 @@ pub fn remove_unit_counted(
             tribe.casualties -= casualty as i32;
             tribe.units.insert(unit_idx, removed_unit.clone());
 
-            // PATCH: Re-patch everyone because the insert shifted them back!
-            for (i, u) in tribe.units.iter_mut().enumerate() {
-                if i == unit_idx {
-                    continue; // Skip the one we just restored
-                }
-                if let Some(p_idx) = u.parent_unit_idx {
-                    if p_idx >= unit_idx {
-                        u.parent_unit_idx = Some(p_idx + 1);
-                    }
-                }
-                if let Some(c_idx) = u.child_unit_idx {
-                    if c_idx >= unit_idx {
-                        u.child_unit_idx = Some(c_idx + 1);
-                    }
+            if let Some(links) = &links {
+                for (u, &(parent, child)) in tribe.units.iter_mut().zip(links) {
+                    u.parent_unit_idx = parent;
+                    u.child_unit_idx = child;
                 }
             }
         }
@@ -1844,6 +1811,36 @@ pub fn heal_unit(
 //     }
 //     false
 // }
+
+/// Spores grow on a tile (a poisoned unit's death, an explosion). Rules v123 (Polytopia-Bot plan 11 amendment 3,
+/// Cymanti): polytopia-sim's `spawn_spore_resource`: a water or ocean tile first gets Algae (its build), then the tile's
+/// resource becomes Spores whatever stands there. Before, a tile with a building got nothing and water only Algae.
+pub fn spawn_spores(state: &mut GameState, idx: i32) -> UndoCallback {
+    let mut undos: Vec<UndoCallback> = Vec::new();
+    let water = state
+        .tiles
+        .get(&idx)
+        .is_some_and(|t| matches!(t.terrain_type, TerrainType::Water | TerrainType::Ocean));
+    if water
+        && let Some(tile) = state.tiles.get_mut(&idx)
+        && tile.effects.insert(TileEffect::Algae)
+    {
+        undos.push(Box::new(move |s: &mut GameState| {
+            if let Some(t) = s.tiles.get_mut(&idx) {
+                t.effects.remove(&TileEffect::Algae);
+            }
+        }));
+        // The algae build adds an effect, so it re-runs the mover's routes and connections (algae is wetland).
+        let mover = state.settings.current_player_turn_id;
+        undos.push(crate::actions::connection::update_capital_connections(state, mover));
+    }
+    undos.push(crate::actions::resource::consume_resource(
+        state,
+        idx,
+        Some(crate::types::ResourceType::Spores),
+    ));
+    crate::actions::chain_undos(undos)
+}
 
 /// Push a unit to a valid adjacent tile
 pub fn push_unit(state: &mut GameState, tile_idx: i32) -> Result<crate::moves::MoveResult, String> {

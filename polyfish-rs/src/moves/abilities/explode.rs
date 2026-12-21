@@ -1,7 +1,10 @@
-use crate::actions::chain_undos;
+//! Modified for Polytopia-Bot (plan 11 amendment 3, Cymanti): the explosion follows polytopia-sim's `do_explode`.
+
+use crate::actions::{UndoCallback, chain_undos};
 use crate::moves::{Move, MoveResult};
 use crate::states::GameState;
-use crate::types::{AbilityType, MoveType, TileEffect};
+use crate::PlayerId;
+use crate::types::{AbilityType, MoveType, UnitEffect};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,213 +28,24 @@ impl Move for ExplodeMove {
         state: &mut GameState,
         _: crate::moves::MoveExecution,
     ) -> Result<MoveResult, String> {
-        let owner = state
-            .tiles
-            .get(&self.src_index)
-            .and_then(|t| t._unit_owner_id)
-            .unwrap_or(0);
-        let unit_idx_in_tribe = if let Some(t) = state.tribes.get(&owner) {
-            t.units.iter().position(|u| u.coords.idx == self.src_index)
-        } else {
-            None
-        };
-
-        if let Some(u_idx) = unit_idx_in_tribe {
-            let mut undos = Vec::new();
-
-            // Collect all units in the chain to explode (this unit + all children)
-            let mut units_to_explode = Vec::new();
-            units_to_explode.push((u_idx, self.src_index));
-
-            // Traverse chain to find children
-            let mut current_idx = u_idx;
-            loop {
-                // We need to re-borrow tribe to check children to avoid holding borrow
-                let child_info = if let Some(t) = state.tribes.get(&owner) {
-                    if let Some(u) = t.units.get(current_idx) {
-                        u.child_unit_idx.map(|c_idx| {
-                            let c_coords = t.units.get(c_idx).map(|c| c.coords.idx).unwrap_or(-1);
-                            (c_idx, c_coords)
-                        })
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-
-                if let Some((c_idx, c_coords)) = child_info {
-                    units_to_explode.push((c_idx, c_coords));
-                    current_idx = c_idx;
-                } else {
-                    break;
-                }
-            }
-
-            // Explode each unit in the chain
-            // We iterate in reverse order (tail to head) so indices remain valid if we were removing simple vector items,
-            // but remove_unit handles swap_remove or similar, so indices might shift.
-            // Actually remove_unit uses indices. If we remove multiple units, indices shift!
-            // Wait, remove_unit in actions/units.rs: "if unit_idx < tribe.units.len() { tribe.units.remove(unit_idx); }"
-            // Vec::remove shifts elements. So removing index 0 invalidates all other indices.
-            // We MUST sort indices descending and remove from highest to lowest.
-
-            // Sort by unit index descending
-            units_to_explode.sort_by(|a, b| b.0.cmp(&a.0));
-
-            for &(explode_u_idx, explode_tile_idx) in &units_to_explode {
-                // UNVERIFIED (v115), and off the training path (no Cymanti in self_play's
-                // pool): this deals a flat 2.0 hp to every adjacent enemy, ignoring both
-                // stats — 4.0 is stale (Segment attacks for 2.0, Doomux 3.5). Sources split
-                // between "50% of the exploder's current hp, ignoring modifiers" and "attack
-                // result halved" (defence-sensitive); settle it from a polyfish-mod capture
-                // of a Segment and a Doomux exploding beside a known-defence unit.
-                let atk = 4.0;
-
-                // 1. Deal AOE Damage
-                let adj = crate::functions::get_adjacent_indices(state, explode_tile_idx, 1);
-                for t_idx in adj {
-                    // Rules v123 (Polytopia-Bot plan 11, rows D3 and D5): not a player in a cool-down, and every
-                    // target suffers a hostile action (T3's `cymanti::explode_command`).
-                    if let Some(enemy_unit) = crate::functions::get_enemy_at(state, t_idx, owner)
-                        .filter(|u| !crate::functions::is_protected(state, owner, u.owner))
-                    {
-                        let enemy_owner = enemy_unit.owner;
-                        undos.push(crate::actions::diplomacy::hostile(state, enemy_owner));
-                        if let Some(e_tribe) = state.tribes.get(&enemy_owner) {
-                            if let Some(e_pos) =
-                                e_tribe.units.iter().position(|u| u.coords.idx == t_idx)
-                            {
-                                // TODO: verify this
-                                let damage_val = atk / 2.0;
-                                undos.push(crate::actions::units::deal_damage(
-                                    state,
-                                    enemy_owner,
-                                    e_pos,
-                                    damage_val,
-                                    Some(owner),
-                                ));
-
-                                // Poison enemy
-                                undos.push(crate::actions::units::poison_unit(
-                                    state,
-                                    enemy_owner,
-                                    e_pos,
-                                ));
-                            }
-                        }
-                    }
-                }
-
-                // 2. Create Spores (if land/ice and no structure)
-                if let Some(tile) = state.tiles.get(&explode_tile_idx) {
-                    let is_water_like = matches!(
-                        tile.terrain_type,
-                        crate::types::TerrainType::Water | crate::types::TerrainType::Ocean
-                    );
-                    let has_structure =
-                        crate::functions::get_structure_at(state, explode_tile_idx).is_some();
-
-                    if !is_water_like && !has_structure {
-                        // Spawn Spores Resource (for Fungi)
-                        let resource = crate::states::ResourceState {
-                            resource_type: crate::types::ResourceType::Spores,
-                        };
-                        // Note: we just checked no structure, but we didn't check resource.
-                        // Assuming explode overwrites existing resource if any?
-                        // "Exploding... leaves behind spores".
-                        let old_resource =
-                            state.resources.get(&explode_tile_idx).cloned().flatten();
-                        state.resources.insert(explode_tile_idx, Some(resource));
-
-                        undos.push(Box::new(move |s| {
-                            if let Some(old) = old_resource {
-                                s.resources.insert(explode_tile_idx, Some(old));
-                            } else {
-                                s.resources.shift_remove(&explode_tile_idx);
-                            }
-                        }));
-                    } else if is_water_like && !tile.is_algae() {
-                        // Create Algae effect on water/ocean
-                        if let Some(t) = state.tiles.get_mut(&explode_tile_idx) {
-                            t.effects.insert(TileEffect::Algae);
-                            undos.push(Box::new(move |s| {
-                                if let Some(t) = s.tiles.get_mut(&explode_tile_idx) {
-                                    t.effects.remove(&TileEffect::Algae);
-                                }
-                            }));
-                        }
-
-                        // Spawn Fruit
-                        let resource = crate::states::ResourceState {
-                            resource_type: crate::types::ResourceType::Fruit,
-                        };
-                        let old_resource =
-                            state.resources.get(&explode_tile_idx).cloned().flatten();
-                        state.resources.insert(explode_tile_idx, Some(resource));
-
-                        undos.push(Box::new(move |s| {
-                            if let Some(old) = old_resource {
-                                s.resources.insert(explode_tile_idx, Some(old));
-                            } else {
-                                s.resources.shift_remove(&explode_tile_idx);
-                            }
-                        }));
-
-                        // Update connections
-                        undos.push(crate::actions::connection::update_capital_connections(
-                            state, owner,
-                        ));
-                    }
-                }
-
-                // 3. Remove the unit
-                undos.push(crate::actions::units::remove_unit(
-                    state,
-                    owner,
-                    explode_u_idx,
-                    None,
-                    None,
-                ));
-            }
-
-            // Mark the tribe as having attacked this turn if they explode near enemies
-            let mut any_enemies = false;
-            for (_, explode_tile_idx) in &units_to_explode {
-                let adj = crate::functions::get_adjacent_indices(state, *explode_tile_idx, 1);
-                for t_idx in adj {
-                    if crate::functions::get_enemy_at(state, t_idx, owner).is_some() {
-                        any_enemies = true;
-                        break;
-                    }
-                }
-                if any_enemies {
-                    break;
-                }
-            }
-            if any_enemies {
-                let old_attacked_this_turn = state
-                    .tribes
-                    .get(&owner)
-                    .map(|t| t.attacked_this_turn)
-                    .unwrap_or(false);
-                if let Some(tribe) = state.tribes.get_mut(&owner) {
-                    tribe.attacked_this_turn = true;
-                }
-                undos.push(Box::new(move |s| {
-                    if let Some(t) = s.tribes.get_mut(&owner) {
-                        t.attacked_this_turn = old_attacked_this_turn;
-                    }
-                }));
-            }
-
-            Ok(MoveResult {
-                undo: chain_undos(undos),
-                rewards: None,
-            })
-        } else {
-            Err("Unit not found".to_string())
+        let owner = state.settings.current_player_turn_id;
+        let found = state
+            .tribes
+            .get(&owner)
+            .is_some_and(|t| t.units.iter().any(|u| u.coords.idx == self.src_index));
+        if !found {
+            return Err("Unit not found".to_string());
         }
+        let mut undos = Vec::new();
+        // The exploding unit, then its follower, and so on down the tail.
+        let mut next = Some(self.src_index);
+        while let Some(tile_idx) = next {
+            next = explode_one(state, owner, tile_idx, &mut undos);
+        }
+        Ok(MoveResult {
+            undo: chain_undos(undos),
+            rewards: None,
+        })
     }
 
     fn describe(&self, _state: &GameState) -> String {
@@ -255,4 +69,136 @@ impl Move for ExplodeMove {
     fn ability_type(&self) -> Result<AbilityType, String> {
         Ok(AbilityType::Explode)
     }
+}
+
+/// One unit explodes; returns the tile of its follower, which explodes next. Rules v123 (Polytopia-Bot plan 11
+/// amendment 3, Cymanti), polytopia-sim's `do_explode` (version above 120):
+/// - a leader loses its tail, and the unit's own follower is not promoted (it explodes in turn);
+/// - spores grow on the tile (on water after Algae), whatever stands there;
+/// - every unit next to it that is not its owner's and not protected takes half the battle damage, floored (Polyfish's
+///   `splash_damage`), and each is a hostile action and resets the Pacifist task;
+/// - the unit leaves the board at once, not as a casualty;
+/// - the hits land in reverse order: each clears the victim's Boosted, Swift and Bubble; a survivor is poisoned, a
+///   killed unit is a kill for the exploding player (no unit gains it) and a casualty of its own.
+///
+/// Before, every adjacent enemy took a flat 2 health and was poisoned, spores grew only on land without a building, and
+/// the unit was a casualty.
+fn explode_one(
+    state: &mut GameState,
+    owner: PlayerId,
+    tile_idx: i32,
+    undos: &mut Vec<UndoCallback>,
+) -> Option<i32> {
+    use crate::functions::{get_defense_bonus, get_unit_attack, get_unit_defense, get_unit_max_health};
+
+    let tribe = state.tribes.get(&owner)?;
+    let u_idx = tribe.units.iter().position(|u| u.coords.idx == tile_idx)?;
+    let unit = tribe.units[u_idx].clone();
+    let follower_tile = unit
+        .child_unit_idx
+        .and_then(|c| tribe.units.get(c))
+        .map(|c| c.coords.idx);
+
+    // The chain is cut on both sides before the unit leaves, so removing it promotes no segment.
+    if let Some(p) = unit.parent_unit_idx {
+        undos.push(set_child(state, owner, p, None));
+    }
+    if unit.child_unit_idx.is_some() {
+        undos.push(set_child(state, owner, u_idx, None));
+    }
+
+    undos.push(crate::actions::units::spawn_spores(state, tile_idx));
+
+    let atk = get_unit_attack(state, &unit);
+    let atk_max = get_unit_max_health(&unit);
+    let mut hits: Vec<(PlayerId, i32, f32)> = Vec::new();
+    for n in crate::functions::get_adjacent_indices(state, tile_idx, 1) {
+        let Some(victim) = crate::functions::get_true_unit_at(state, n) else {
+            continue;
+        };
+        if victim.owner == owner || crate::functions::is_protected(state, owner, victim.owner) {
+            continue;
+        }
+        let combat = crate::actions::units::calculate_combat(
+            atk,
+            unit.health,
+            atk_max,
+            get_unit_defense(victim),
+            victim.health,
+            get_unit_max_health(victim),
+            get_defense_bonus(state, victim),
+        );
+        hits.push((victim.owner, n, combat.splash_damage.floor()));
+    }
+    for &(victim_owner, _, _) in &hits {
+        undos.push(crate::actions::diplomacy::hostile(state, victim_owner));
+    }
+    if !hits.is_empty()
+        && let Some(t) = state.tribes.get_mut(&owner)
+    {
+        let old = std::mem::replace(&mut t.attacked_this_turn, true);
+        undos.push(Box::new(move |s: &mut GameState| {
+            if let Some(t) = s.tribes.get_mut(&owner) {
+                t.attacked_this_turn = old;
+            }
+        }));
+    }
+
+    undos.push(crate::actions::units::remove_unit_counted(
+        state, owner, u_idx, None, None, false,
+    ));
+
+    for &(victim_owner, n, damage) in hits.iter().rev() {
+        let Some(vi) = state
+            .tribes
+            .get(&victim_owner)
+            .and_then(|t| t.units.iter().position(|u| u.coords.idx == n))
+        else {
+            continue;
+        };
+        if state.settings._are_you_sure && damage > 0.0 {
+            undos.push(crate::memory::note_attacked(state, victim_owner, n));
+        }
+        for effect in [UnitEffect::Boosted, UnitEffect::Swift, UnitEffect::Bubble] {
+            undos.push(crate::actions::try_remove_effect(state, victim_owner, vi, effect));
+        }
+        let health = state.tribes[&victim_owner].units[vi].health;
+        if damage < health {
+            let tribe = state.tribes.get_mut(&victim_owner).unwrap();
+            tribe.units[vi].health = health - damage;
+            undos.push(Box::new(move |s: &mut GameState| {
+                if let Some(u) = s.tribes.get_mut(&victim_owner).and_then(|t| t.units.get_mut(vi)) {
+                    u.health = health;
+                }
+            }));
+            undos.push(crate::actions::units::poison_unit(state, victim_owner, vi));
+        } else {
+            undos.push(crate::actions::units::remove_unit(
+                state,
+                victim_owner,
+                vi,
+                Some(owner),
+                None,
+            ));
+        }
+    }
+    follower_tile
+}
+
+/// Set a unit's follower link, with its undo.
+fn set_child(
+    state: &mut GameState,
+    owner: PlayerId,
+    unit_idx: usize,
+    child: Option<usize>,
+) -> UndoCallback {
+    let Some(u) = state.tribes.get_mut(&owner).and_then(|t| t.units.get_mut(unit_idx)) else {
+        return Box::new(|_| {});
+    };
+    let old = std::mem::replace(&mut u.child_unit_idx, child);
+    Box::new(move |s: &mut GameState| {
+        if let Some(u) = s.tribes.get_mut(&owner).and_then(|t| t.units.get_mut(unit_idx)) {
+            u.child_unit_idx = old;
+        }
+    })
 }
