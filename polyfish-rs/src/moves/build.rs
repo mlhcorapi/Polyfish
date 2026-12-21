@@ -1,3 +1,4 @@
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 13, S3): `terrain_allows` reads a `TerrainSet`.
 //! Build move
 //!
 //! Build a structure on a tile.
@@ -395,7 +396,7 @@ pub(super) fn generate_build_moves_with_occupancy(
 /// amendment 3): a tile with Algae or Flooded counts as Wetland unless it is a forest, and a flooded forest as Mangrove.
 /// Before, a tile with Algae took no building at all.
 pub fn terrain_allows(
-    terrains: &std::collections::HashSet<TerrainType>,
+    terrains: &crate::settings::structures::TerrainSet,
     tile: &crate::states::TileState,
 ) -> bool {
     terrain_allows_for(terrains, tile, false)
@@ -404,7 +405,7 @@ pub fn terrain_allows(
 /// [`terrain_allows`], with the builder's Pontoon (rules v123, Polytopia-Bot plan 11 amendment 3, Aquarion): a list that
 /// holds Field is met by water or ocean too.
 pub fn terrain_allows_for(
-    terrains: &std::collections::HashSet<TerrainType>,
+    terrains: &crate::settings::structures::TerrainSet,
     tile: &crate::states::TileState,
     pontoon: bool,
 ) -> bool {
