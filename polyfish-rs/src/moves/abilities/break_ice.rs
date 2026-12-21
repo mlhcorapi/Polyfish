@@ -1,13 +1,20 @@
-use crate::actions::{chain_undos, modify_terrain, units::end_unit_turn};
-use crate::functions::{get_adjacent_indices, has_skill};
+//! The Break Ice unit command.
+//!
+//! Modified in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 11 amendment 3, Polaris): polytopia-sim's
+//! break-ice command (`engine/freeze.rs`). It is a command of the unit, named by the unit's tile, and breaks every
+//! breakable ice tile of the square round the unit, its own tile included (`actions::freeze::break_ice`). Before, it
+//! named one ice tile next to the unit, which turned to Water whatever lay beside it, a unit that had attacked could use
+//! it with Double Attack, a Mooni could too, and the ice broke under any unit.
+
 use crate::moves::{Move, MoveResult};
 use crate::states::{GameState, UnitState};
-use crate::types::{AbilityType, MoveType, SkillType, TerrainType};
+use crate::types::{AbilityType, MoveType};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BreakIceMove {
-    pub target_index: i32, // The ice tile index
+    /// The tile of the unit that breaks the ice.
+    pub target_index: i32,
 }
 
 impl BreakIceMove {
@@ -26,65 +33,30 @@ impl Move for BreakIceMove {
         state: &mut GameState,
         _: crate::moves::MoveExecution,
     ) -> Result<MoveResult, String> {
-        let mut undos = Vec::new();
-        let ice_idx = self.target_index;
         let pov_id = state.settings.current_player_turn_id;
-
-        // 1. Identify valid actor
-        // We find the first adjacent unit of the current player that can actually perform this action.
-        let adj = get_adjacent_indices(state, ice_idx, 1);
-        let actor_idx = adj.iter().find_map(|&u_pos| {
-            if let Some(tribe) = state.tribes.get(&pov_id) {
-                tribe.units.iter().position(|u| {
-                    if u.coords.idx != u_pos {
-                        return false;
-                    }
-
-                    // Rules:
-                    // - Unused: Yes
-                    // - Moved but not attacked: Yes if has Dash
-                    // - Attacked: Yes if has DoubleAttack
-                    if !u.moved && !u.attacked {
-                        true
-                    } else if u.moved && !u.attacked {
-                        has_skill(u, SkillType::Dash)
-                    } else if u.attacked {
-                        has_skill(u, SkillType::DoubleAttack)
-                    } else {
-                        false
-                    }
-                })
-            } else {
-                None
-            }
-        });
-
-        if let Some(u_idx) = actor_idx {
-            // 2. Modify Terrain (Ice -> Water)
-            // Polytopia uses the original terrain (Water vs Ocean), but default to Water if unknown.
-            undos.push(modify_terrain(state, ice_idx, TerrainType::Water));
-
-            // 3. End unit turn
-            undos.push(end_unit_turn(state, pov_id, u_idx));
-        } else {
-            return Err("No valid unit found adjacent to ice to perform Break Ice".to_string());
+        let unit = state
+            .tribes
+            .get(&pov_id)
+            .and_then(|t| t.units.iter().find(|u| u.coords.idx == self.target_index))
+            .ok_or_else(|| "No unit of the player to break the ice".to_string())?;
+        if !crate::actions::freeze::can_break_ice(state, unit) {
+            return Err("The unit cannot break ice".to_string());
         }
-
         Ok(MoveResult {
-            undo: chain_undos(undos),
+            undo: crate::actions::freeze::break_ice(state, self.target_index),
             rewards: None,
         })
     }
 
     fn describe(&self, _state: &GameState) -> String {
-        format!("Break ice at {}", self.target_index)
+        format!("Break the ice around {}", self.target_index)
     }
 
     fn serialize(&self) -> serde_json::Value {
         serde_json::json!({
             "moveType": self.move_type(),
             "type": self.ability_type().unwrap(),
-            "src": self.target_index, // Protocol expects 'src' for the ice tile
+            "src": self.target_index,
         })
     }
 
@@ -99,34 +71,13 @@ impl Move for BreakIceMove {
     }
 }
 
+/// Offer Break Ice when the unit can break ice (polytopia-sim's `can_break_ice`).
 pub fn generate_break_ice_moves_for_unit(
     state: &GameState,
     unit: &UnitState,
     moves: &mut Vec<Box<dyn Move>>,
 ) {
-    // let pov_id = state.settings.current_player_turn_id;
-    let idx = unit.coords.idx;
-
-    let can_act = if !unit.moved && !unit.attacked {
-        true
-    } else if unit.moved && !unit.attacked {
-        has_skill(unit, SkillType::Dash)
-    } else if unit.attacked {
-        has_skill(unit, SkillType::DoubleAttack)
-    } else {
-        false
-    };
-
-    if !can_act {
-        return;
-    }
-
-    let adj = get_adjacent_indices(state, idx, 1);
-    for &adj_idx in &adj {
-        if let Some(tile) = state.tiles.get(&adj_idx) {
-            if tile.terrain_type == TerrainType::Ice {
-                moves.push(Box::new(BreakIceMove::new(adj_idx)));
-            }
-        }
+    if crate::actions::freeze::can_break_ice(state, unit) {
+        moves.push(Box::new(BreakIceMove::new(unit.coords.idx)));
     }
 }

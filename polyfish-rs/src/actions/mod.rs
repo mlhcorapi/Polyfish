@@ -6,13 +6,14 @@ pub mod city;
 pub mod connection;
 pub mod diplomacy;
 pub mod discovery;
+pub mod freeze;
 pub mod resource;
 pub mod structure;
 pub mod tech;
 pub mod units;
 
 use crate::coords::Coords;
-use crate::functions::{get_adjacent_indices, get_enemy_at};
+use crate::functions::get_adjacent_indices;
 use crate::states::*;
 use crate::types::*;
 
@@ -464,61 +465,19 @@ pub fn meet_tribe(state: &mut GameState, who: PlayerId, other: PlayerId) -> Undo
 
 // Redundant get_city_production removed, use crate::functions::get_total_production
 
-/// Freeze adjacent water into Ice and apply `Frozen` to adjacent enemy units.
-/// Known gap vs. the real rules (v115): the third effect, converting adjacent
-/// LAND tiles to the freezer's tribe style (`TileState::climate`), is not applied.
-pub fn freeze_area(
-    state: &mut GameState,
-    freezer_owner: PlayerId,
-    freezer_idx: i32,
-) -> UndoCallback {
-    let mut undos: Vec<UndoCallback> = Vec::new();
-    let adjacent = get_adjacent_indices(state, freezer_idx, 1);
+/// The Autofreeze of a unit that reaches `freezer_idx`: the square of radius 1 round it freezes, units included.
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): polytopia-sim's freeze-area action ([`freeze`]). Before,
+/// only the water next to the tile froze (the tile itself and the land kept their climate) and so did enemy units.
+pub fn freeze_area(state: &mut GameState, freezer_owner: PlayerId, freezer_idx: i32) -> UndoCallback {
+    freeze::freeze_area(state, freezer_owner, freezer_idx, 1, true, false)
+}
 
-    for idx in adjacent {
-        // Freeze any water
-        if let Some(tile) = state.tiles.get_mut(&idx) {
-            match tile.terrain_type {
-                TerrainType::Water | TerrainType::Ocean => {
-                    if !tile.is_frozen() {
-                        let old_terrain = tile.terrain_type;
-                        tile.terrain_type = TerrainType::Ice;
-                        undos.push(Box::new(move |s| {
-                            if let Some(t) = s.tiles.get_mut(&idx) {
-                                t.terrain_type = old_terrain;
-                            }
-                        }));
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        // Freeze enemy units. Rules v123 (Polytopia-Bot plan 11, rows D3 and D5): not a player in a cool-down, and
-        // freezing a unit is a hostile action against its owner (T3's `polaris::freeze_unit`).
-        if let Some(enemy) = get_enemy_at(state, idx, freezer_owner)
-            .filter(|u| !crate::functions::is_protected(state, freezer_owner, u.owner))
-        {
-            let enemy_owner = enemy.owner;
-            undos.push(crate::actions::diplomacy::hostile(state, enemy_owner));
-            // Find unit index
-            if let Some(tribe) = state.tribes.get(&enemy_owner) {
-                for (unit_idx, unit) in tribe.units.iter().enumerate() {
-                    if unit.coords.idx == idx {
-                        undos.push(try_add_effect(
-                            state,
-                            enemy_owner,
-                            unit_idx,
-                            UnitEffect::Frozen,
-                        ));
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    chain_undos(undos)
+/// The Frozen effect leaves every unit of `player`.
+fn thaw_units(state: &mut GameState, player: PlayerId) -> UndoCallback {
+    let frozen: Vec<usize> = state.tribes.get(&player).map_or(Vec::new(), |t| {
+        t.units.iter().enumerate().filter(|(_, u)| u.effects.contains(&UnitEffect::Frozen)).map(|(i, _)| i).collect()
+    });
+    chain_undos(frozen.into_iter().map(|i| try_remove_effect(state, player, i, UnitEffect::Frozen)).collect())
 }
 
 /// Process effects at the start of a player's turn
@@ -865,6 +824,10 @@ pub fn process_end_turn_effects(state: &mut GameState, _player_id: PlayerId) -> 
 
     // 3b. Units that grow up (Rules v123, Polytopia-Bot plan 11 amendment 3: after the heals, as polytopia-sim does)
     undos.push(grow_units(state, active_player));
+
+    // 3c. Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris; polytopia-sim's `end_of_turn_effects`): the ending
+    // player's frozen units thaw. Before, they thawed at the start of the owner's turn.
+    undos.push(thaw_units(state, active_player));
 
     // 4. End of turn queue
     let queue: Vec<EndOfTurnAction> = state._end_of_turn_queue.drain(..).collect();

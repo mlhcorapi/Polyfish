@@ -643,8 +643,9 @@ pub fn step_unit_as(
         }
     }
 
-    // AutoFreeze: freezes adjacent water and enemies as the unit moves
-    if has_skill(old_type, SkillType::AutoFreeze) {
+    // AutoFreeze. Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris; polytopia-sim's `do_move`): a move that is
+    // not a push (an advance after a kill included) freezes the square round the tile reached, units included.
+    if has_skill(old_type, SkillType::AutoFreeze) && !pushed {
         undos.push(crate::actions::freeze_area(state, unit_owner, to_tile_idx));
     }
 
@@ -2012,7 +2013,7 @@ pub fn summon_unit(
     force_independent: bool,
 ) -> Result<crate::moves::MoveResult, String> {
     use crate::actions::discovery::discover_tiles;
-    use crate::actions::{freeze_area, spend_stars};
+    use crate::actions::spend_stars;
     use crate::moves::MoveResult;
 
     let pov_id = state.settings.current_player_turn_id;
@@ -2055,10 +2056,8 @@ pub fn summon_unit(
     let discover_undo = discover_tiles(state, pov_id, unit_copy.as_ref(), None);
     undos.push(discover_undo);
 
-    // AutoFreeze
-    if has_skill(unit_type, SkillType::AutoFreeze) || has_skill(unit_type, SkillType::FreezeArea) {
-        undos.push(freeze_area(state, pov_id, spawn_tile_idx));
-    }
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): a trained unit freezes nothing (polytopia-sim's
+    // `do_train`); only a move does. Before, a trained Mooni or Gaami froze the square round its city.
 
     Ok(MoveResult {
         undo: crate::actions::chain_undos(undos),

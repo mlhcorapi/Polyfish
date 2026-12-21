@@ -533,10 +533,9 @@ pub fn get_city_production(state: &GameState, city: &CityState) -> i32 {
                 // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): the Clathrus pays on its own
                 // (`get_clathrus_income`).
                 StructureType::IceBank => {
-                    // +2 stars for every 20 frozen tiles globally
-                    let frozen_count = count_frozen_tiles(state);
-                    let income = ((frozen_count / 20) * 2).min(60); // Max level 30 = 60 stars
-                    prod += income;
+                    // 2 stars a level: a level for every 20 frozen tiles on the map, at most 30 (read live, as
+                    // polytopia-sim's income does).
+                    prod += 2 * crate::actions::freeze::ice_bank_level(state);
                 }
                 // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): the Sanctuary pays on its own
                 // (`get_sanctuary_income`).
@@ -882,11 +881,10 @@ pub fn is_enemy_capital(state: &GameState, idx: i32, pov_id: PlayerId) -> bool {
     state.tiles.get(&idx).map_or(false, |t| t.capital_of != 0)
 }
 
-/// Check if a tile is frozen (has Ice terrain or Polaris climate)
+/// Check if a tile is frozen: Ice, or land of the Polaris climate. Rules v123 (Polytopia-Bot plan 11 amendment 3,
+/// Polaris; polytopia-sim's `tile_is_frozen`): water of the Polaris climate (broken ice) is not.
 pub fn is_tile_frozen(state: &GameState, idx: i32) -> bool {
-    state.tiles.get(&idx).map_or(false, |t| {
-        t.terrain_type == TerrainType::Ice || t.climate == TribeType::Polaris
-    })
+    state.tiles.get(&idx).is_some_and(crate::actions::freeze::tile_is_frozen)
 }
 
 /// Count total frozen tiles globally

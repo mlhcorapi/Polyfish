@@ -38,9 +38,11 @@ impl Move for FreezeAreaMove {
         };
 
         if let Some(a_idx) = actor_idx {
+            // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris; polytopia-sim's `do_freeze_area`): the unit is
+            // spent, then the square round it freezes, units included.
             let mut undos = Vec::new();
-            undos.push(crate::actions::freeze_area(state, owner, self.src_index));
             undos.push(end_unit_turn(state, owner, a_idx));
+            undos.push(crate::actions::freeze_area(state, owner, self.src_index));
             Ok(MoveResult {
                 undo: chain_undos(undos),
                 rewards: None,
