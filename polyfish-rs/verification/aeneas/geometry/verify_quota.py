@@ -129,7 +129,7 @@ def capture(args, crate, dest, env):
             src = files[functions[0]['item_meta']['span']['Untagged']['data']['file_id']]
             require((crate / src['name']['Local']).resolve() == crate / path
                     and src['contents'] == (crate / path).read_text(), f'Wrong source for {name}')
-    require(storage_bits(data, crate) == 0x41200000, 'Expected 10 health in production')
+    require(storage_bits(data, crate) == (0x41200000, 0x41700000), 'Expected 10 and 15 health in production')
     llbc.write_text(json.dumps(data, separators=(',', ':')))
     rc, _ = run([args.aeneas / 'aeneas', '-backend', 'lean', '-dest', dest, '-no-progress-bar',
                  '-print-error-emitters', '-filter-trait-methods', llbc], dest, env, dest / 'aeneas.log')

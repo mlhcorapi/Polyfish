@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Verify normal return and exact starting unit initialization."""
+"""Verify normal return and exact starting unit initialization.
+
+Rules v123 (Polytopia-Bot plan 11, row T5): a start unit has its full health, so `starting_unit` writes 15.0 over the
+default 10.0 for a Defender or Swordsman. Both literals are represented by their binary32 bits.
+"""
 import hashlib
 import json
 import re
@@ -13,6 +17,8 @@ from verify_completion import record_completion
 FRAME = Path('src/mapgen/final_structure_frame.rs')
 STATES = Path('src/states.rs')
 ROOT = 'mapgen::final_structure_frame::starting_unit'
+TEN = 0x41200000  # 10.0, UnitState::default
+FIFTEEN = 0x41700000  # 15.0, a start Defender's or Swordsman's full health (plan 11, row T5)
 
 
 def walk(node, path=()):
@@ -29,8 +35,20 @@ def name(path):
     return [{'Ident': [part, 0]} for part in ('polyfish', *path.split('::'))]
 
 
+def float_literal(operand, type_id):
+    """The binary32 constant of an operand, checked to have the health type."""
+    const = operand['Const']['Value'][1]
+    literal = const['kind']['Float']
+    bits = int(literal['bits'])
+    require(const['ty'] == {'Deduplicated': type_id} and literal['ty'] == 'F32'
+            and 0 <= bits < 2**32, 'Invalid binary32 literal')
+    return const, bits
+
+
 def storage_bits(data, crate):
-    """Represent only the stored health literal by its original binary32 bits."""
+    """Represent only the stored health literals by their original binary32 bits.
+
+    Returns the bits of the default (`UnitState::default`) and of the full health `starting_unit` writes."""
     model = data['translated']
     target, = model['target_information']
     require(not data['has_errors'] and model['preset'] == 'Aeneas'
@@ -50,7 +68,9 @@ def storage_bits(data, crate):
     health = fields[index]['ty']
     # A comparison can move the first mention of f32 into trait metadata.
     type_id = health['Value'][0] if 'Value' in health else health['Deduplicated']
-    ctor, = [f for f in functions if '"F32"' in json.dumps(f['body'])]
+    floats = [f for f in functions if '"F32"' in json.dumps(f['body'])]
+    require(len(floats) == 2 and any(f is root for f in floats), 'Expected health literals in two functions')
+    ctor, = [f for f in floats if f is not root]
     for func, path in [(root, FRAME), (ctor, STATES)]:
         span = func['item_meta']['span']['Untagged']['data']
         require(files[span['file_id']]['name']['Local'] == str(path), f'Wrong body for {path}')
@@ -62,11 +82,20 @@ def storage_bits(data, crate):
     require(lhs['kind'] == {'Local': 0} and lhs['ty'] == ctor['signature']['output']
             and aggregate['Adt'][0]['id'] == unit['def_id'] and len(args) == len(fields),
             'Expected a returned UnitState literal')
-    const = args[index]['Const']['Value'][1]
-    literal = const['kind']['Float']
-    bits = int(literal['bits'])
-    require(const['ty'] == {'Deduplicated': type_id} and literal['ty'] == 'F32'
-            and 0 <= bits < 2**32, 'Invalid binary32 literal')
+    const, bits = float_literal(args[index], type_id)
+
+    # The start unit's full health: one write of a literal to the health field of the UnitState it returns.
+    require(root['signature']['output'] == ctor['signature']['output'], 'Expected starting_unit to return UnitState')
+    local_types = {local['index']: local['ty'] for local in root['body']['Structured']['locals']['locals']}
+    writes = [node['Assign'] for _, node in walk(root['body'])
+              if 'Assign' in node and '"F32"' in json.dumps(node['Assign'])]
+    (place, rvalue), = writes
+    base, (projection,) = place['kind']['Projection'][0], place['kind']['Projection'][1:]
+    require(projection == {'Field': [None, index]} and 'Local' in base['kind']
+            and base['ty'] == local_types[base['kind']['Local']] == root['signature']['output']
+            and place['ty'] == {'Deduplicated': type_id} and rvalue['Use'][1] == 'Yes',
+            'Expected one write of a literal to the start unit\'s health')
+    full, full_bits = float_literal(rvalue['Use'][0], type_id)
 
     # Deduplication IDs for source spans and trait metadata have separate namespaces.
     sections = ('fun_decls', 'type_decls', 'trait_impls', 'trait_decls', 'global_decls')
@@ -78,13 +107,15 @@ def storage_bits(data, crate):
                 'SizeOf', 'AlignOf', 'GuaranteedAlignment', 'guarantee')
             # Switch discriminants are interned constants, separate from type IDs.
             discriminant = pos[-5:-2] == ('Switch', 'data', 'branches') and pos[-1] == 0
-            require(node is const['ty'] or layout or discriminant or pos[-1] == 'Const', f'Unsupported use of health: {section} {pos}')
+            allowed = any(node is x for x in (const['ty'], full['ty'], place['ty']))
+            require(allowed or layout or discriminant or pos[-1] == 'Const', f'Unsupported use of health: {section} {pos}')
     require(health.get('Value') == [type_id, {'Scalar': {'Float': 'F32'}}], 'Expected binary32 health')
     health['Value'][1]['Scalar'] = {'Integer': {'Unsigned': 'U32'}}
     const['kind'] = {'Integer': {'Unsigned': ['U32', str(bits)]}}
+    full['kind'] = {'Integer': {'Unsigned': ['U32', str(full_bits)]}}
     for section in sections:
         require('"F32"' not in json.dumps(model[section]), 'Additional float use')
-    return bits
+    return bits, full_bits
 
 
 def capture(args, env, crate, folder):
@@ -98,10 +129,10 @@ def capture(args, env, crate, folder):
     return raw
 
 
-def check(args, env, crate, folder, mutation=False):
+def check(args, env, crate, folder, mutation=None):
     raw = capture(args, env, crate, folder)
     data = json.loads(raw.read_bytes())
-    bits = storage_bits(data, crate)
+    bits, full_bits = storage_bits(data, crate)
     adapted = folder / 'HealthBits.llbc'
     adapted.write_text(json.dumps(data, separators=(',', ':')))
     rc, _ = run([args.aeneas / 'aeneas', '-backend', 'lean', '-dest', folder, '-no-progress-bar',
@@ -121,15 +152,15 @@ def check(args, env, crate, folder, mutation=False):
         start = proof[:proof.index('theorem starts_total')].count('\n') + 1
         end = proof[:proof.index('#print axioms starts_total')].count('\n') + 1
         lines = re.findall(r'StartingUnit.lean:(\d+):\d+: error:', output)
-        require(rc == 1 and lines and all(start <= int(n) < end for n in lines)
-                and '⊢ (Float32.Model.ofBits 1091567616).toBits = (Float32.Model.ofNat 10).toBits' in output,
+        require(rc == 1 and lines and all(start <= int(n) < end for n in lines) and mutation in output,
                 f'Expected wrong health to fail starts_total: {log}')
     else:
         require(rc == 0, f'Constructor proof failed: {log}')
         deps, = re.findall(r"'StartingUnit.starts_total' depends on axioms: \[([^\]]+)\]", output)
         names = {s.strip().removeprefix('polyfish.') for s in deps.split(',')}
         require(names <= ALLOWED_AXIOMS, f'Unexpected dependencies: {names}')
-    return {'health_bits': hex(bits), 'raw_sha256': hashlib.sha256(raw.read_bytes()).hexdigest(),
+    return {'health_bits': hex(bits), 'full_health_bits': hex(full_bits),
+            'raw_sha256': hashlib.sha256(raw.read_bytes()).hexdigest(),
             'adapted_sha256': hashlib.sha256(adapted.read_bytes()).hexdigest()}
 
 
@@ -156,26 +187,40 @@ def main():
     env.setdefault('CARGO_TARGET_DIR', str(args.out / 'cargo-target'))
     crate = args.repo / 'polyfish-rs'
     production = check(args, env, crate, args.out / 'production')
+    require(production['health_bits'] == hex(TEN) and production['full_health_bits'] == hex(FIFTEEN),
+            'Wrong raw health values')
     copy = args.out / 'control' / 'polyfish-rs'
     copy.mkdir(parents=True)
     for filename in ('Cargo.toml', 'Cargo.lock'):
         shutil.copyfile(crate / filename, copy / filename)
     for path in ('src', 'tests', 'examples'):
         shutil.copytree(crate / path, copy / path)
-    source = copy / STATES
-    text = source.read_text()
-    require(text.count('health: 10.0,') == 1, 'Missing unit health mutation site')
-    source.write_text(text.replace('health: 10.0,', 'health: 9.0,'))
-    control = check(args, env, copy, args.out / 'mutant', mutation=True)
-    require(production['health_bits'] == '0x41200000' and control['health_bits'] == '0x41100000',
-            'Wrong raw health values')
-    source.write_text(text)
+    # Each literal changed alone must break starts_total: 9 health for the tribes that keep the default, 14 for
+    # Quetzali's and Vengir's start units.
+    controls = {}
+    for path, old, new, folder, goal in (
+        (STATES, 'health: 10.0,', 'health: 9.0,', 'mutant',
+         '⊢ (Float32.Model.ofBits 1091567616).toBits = (Float32.Model.ofNat 10).toBits'),
+        (FRAME, 'unit.health = 15.0;', 'unit.health = 14.0;', 'mutant-full',
+         '⊢ (Float32.Model.ofBits 1096810496).toBits = (Float32.Model.ofNat 15).toBits'),
+    ):
+        source = copy / path
+        text = source.read_text()
+        require(text.count(old) == 1, f'Missing unit health mutation site in {path}')
+        source.write_text(text.replace(old, new))
+        controls[folder] = check(args, env, copy, args.out / folder, mutation=goal)
+        source.write_text(text)
+    control, full = controls['mutant'], controls['mutant-full']
+    require(control['health_bits'] == '0x41100000' and control['full_health_bits'] == hex(FIFTEEN)
+            and full['health_bits'] == hex(TEN) and full['full_health_bits'] == '0x41600000',
+            'Wrong raw mutant health values')
     reject_comparison(args, env, copy)
-    receipt = {'versions': versions, 'production': production, 'control': control,
+    receipt = {'versions': versions, 'production': production, 'control': control, 'control_full': full,
                'theorem': 'StartingUnit.starts_total', 'nine_health': 'proof_failed',
+               'fourteen_full_health': 'proof_failed',
                'health_comparison': 'adapter_rejected', 'normal_return': 'proved'}
     (args.out / 'starting-unit.json').write_text(json.dumps(receipt, indent=2) + '\n')
-    print('Total starting-unit proof passed. Wrong health and float comparison rejected.')
+    print('Total starting-unit proof passed. Wrong health, wrong full health and float comparison rejected.')
     record_completion(args.out, commit)
 
 
