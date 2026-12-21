@@ -2,7 +2,12 @@
 //!
 //! A unit that swims, is amphibious or flies and can still move or attack can clear the Algae on its tile; the unit is
 //! then spent (polytopia-sim's `clear_effect_commands` and `do_clear_tile_effect`, the game's clear-tile-effect
-//! command). It is Polyfish's `AbilityType::Drain`, which had no move before. Clearing a flood is the Aquarion PR's.
+//! command). It is Polyfish's `AbilityType::Drain`, which had no move before.
+//!
+//! Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a unit can also clear the flood on its tile (version 116
+//! on): it must be able both to move and to attack, its tribe must not have the Flooded ability (Aquarion's), and it
+//! must be Amphibious or not swim. The Flooded effect goes, and nothing else (Swamped stays). A tile with Algae is
+//! cleared of its Algae first.
 
 use crate::moves::{Move, MoveResult};
 use crate::states::{GameState, UnitState};
@@ -32,6 +37,34 @@ pub fn can_clear_algae(state: &GameState, unit: &UnitState) -> bool {
         && state.tiles.get(&unit.coords.idx).is_some_and(|t| t.is_algae())
 }
 
+/// Whether the unit can clear its tile's flood (polytopia-sim's `clear_effect_commands`, rules v123): the tile is
+/// flooded, the unit is Amphibious or does not swim, and from version 116 it can move and attack and its tribe lacks
+/// the Flooded ability (in version 115, moving or attacking is enough).
+pub fn can_clear_flood(state: &GameState, unit: &UnitState) -> bool {
+    use crate::functions::has_skill;
+    let version = state.settings.version;
+    if version < 115 || !state.tiles.get(&unit.coords.idx).is_some_and(|t| t.is_flooded()) {
+        return false;
+    }
+    let frozen = unit.effects.contains(&UnitEffect::Frozen);
+    let can_move = !unit.moved && !frozen;
+    let can_attack = !unit.attacked && !frozen && (!unit.moved || has_skill(unit, SkillType::Dash));
+    let wader = has_skill(unit, SkillType::Amphibious) || !has_skill(unit, SkillType::Float);
+    if version == 115 {
+        return (can_move || can_attack) && wader;
+    }
+    can_move
+        && can_attack
+        && wader
+        && !crate::actions::flood::has_flooded_ability(state, unit.owner)
+}
+
+/// Whether the unit can clear an effect of its tile: its Algae, or else its flood.
+pub fn can_clear_effect(state: &GameState, unit: &UnitState) -> bool {
+    let algae = state.tiles.get(&unit.coords.idx).is_some_and(|t| t.is_algae());
+    if algae { can_clear_algae(state, unit) } else { can_clear_flood(state, unit) }
+}
+
 impl Move for ClearEffectMove {
     fn move_type(&self) -> MoveType {
         MoveType::Ability
@@ -49,15 +82,19 @@ impl Move for ClearEffectMove {
             .get(&owner)
             .and_then(|t| t.units.iter().position(|u| u.coords.idx == idx))
             .ok_or("Unit not found")?;
-        if !can_clear_algae(state, &state.tribes[&owner].units[unit_idx]) {
+        if !can_clear_effect(state, &state.tribes[&owner].units[unit_idx]) {
             return Err("This unit cannot clear a tile effect here".to_string());
         }
         let mut undos: Vec<crate::actions::UndoCallback> = Vec::new();
-        // The effect goes (Algae takes Foam with it).
+        // The effect goes (Algae takes Foam with it; a flood goes alone).
         let old_effects = state.tiles[&idx].effects.clone();
         if let Some(tile) = state.tiles.get_mut(&idx) {
-            tile.effects.remove(&TileEffect::Algae);
-            tile.effects.remove(&TileEffect::Foam);
+            if tile.is_algae() {
+                tile.effects.remove(&TileEffect::Algae);
+                tile.effects.remove(&TileEffect::Foam);
+            } else {
+                tile.effects.remove(&TileEffect::Flooded);
+            }
         }
         undos.push(Box::new(move |s: &mut GameState| {
             if let Some(t) = s.tiles.get_mut(&idx) {
@@ -79,7 +116,7 @@ impl Move for ClearEffectMove {
     }
 
     fn describe(&self, _state: &GameState) -> String {
-        format!("Clear the Algae at {}", self.src_index)
+        format!("Clear the tile effect at {}", self.src_index)
     }
 
     fn serialize(&self) -> serde_json::Value {

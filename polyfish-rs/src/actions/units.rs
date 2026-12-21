@@ -676,8 +676,10 @@ pub fn step_unit_as(
     // an advance after a kill only reaches the mover's own Port: `is_steppable_for_push`, `can_advance_onto`).
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): a Port on Ice is plain ice; nothing embarks there
     // (polytopia-sim's embark asks for water).
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a Port on flooded land or Algae counts as on water
+    // (polytopia-sim's `will_embark_onto` reads wetland as water).
     let is_port = struct_at_dest == Some(StructureType::Port)
-        && matches!(destination.terrain_type, TerrainType::Water | TerrainType::Ocean)
+        && destination.is_water_terrain()
         && crate::functions::port_serves(state, destination.owner, unit_owner);
     let passenger = old_passenger.or(match old_type {
         UnitType::Juggernaut => Some(UnitType::Giant),
@@ -685,7 +687,11 @@ pub fn step_unit_as(
         UnitType::Pirate => Some(UnitType::Dagger),
         _ => None,
     });
-    let disembark = passenger.filter(|_| !destination.is_water_terrain());
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a city counts as land for a boat even when it is flooded
+    // (polytopia-sim's `will_embark_onto`), so the boat lands its unit there.
+    let city_at_dest = crate::functions::get_city_at(state, to_tile_idx).is_some();
+    let destination = &state.tiles[&to_tile_idx];
+    let disembark = passenger.filter(|_| !destination.is_water_terrain() || city_at_dest);
     let mut should_remove_invis = false;
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, row K3; the owner, 2026-12-21): boarding spends the unit's attack,
     // as both references have it (polytopia-sim's `embark`; T3's move gives no Dash after an embark), so a Cloak boarding

@@ -786,8 +786,10 @@ fn path_step_cost(state: &GameState, unit: &UnitState, aquatic: bool, fly: bool,
     // Rules v123 (Polytopia-Bot plan 11, row D5): a peace partner's Port serves as the mover's own.
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): a Port on frozen water (Ice) is plain ice, as polytopia-sim's
     // port checks ask for water.
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a Port on flooded land or Algae counts as on water
+    // (polytopia-sim's `will_embark_onto` reads wetland as water).
     let own_port = get_structure_type_at(state, to) == Some(StructureType::Port)
-        && matches!(tile.terrain_type, TerrainType::Water | TerrainType::Ocean)
+        && tile.is_water_terrain()
         && crate::functions::port_serves(state, tile.owner, unit.owner);
     if !aquatic && !fly && own_port {
         return 1000;
@@ -829,7 +831,8 @@ fn path_step_cost(state: &GameState, unit: &UnitState, aquatic: bool, fly: bool,
         return 5;
     }
     if matches!(tile.terrain_type, TerrainType::Mountain | TerrainType::Forest)
-        || (tile.is_flooded() && settings.skills.contains(&SkillType::Water))
+        || (tile.is_flooded()
+            && (settings.skills.contains(&SkillType::Water) || settings.skills.contains(&SkillType::Carry)))
     {
         return 1000;
     }
@@ -1001,8 +1004,10 @@ fn is_terminal(
     // Rules v123 (Polytopia-Bot plan 11, row D5): a peace partner's Port serves as the mover's own.
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): a Port on frozen water (Ice) is plain ice, as polytopia-sim's
     // port checks ask for water.
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a Port on flooded land or Algae counts as on water
+    // (polytopia-sim's `will_embark_onto` reads wetland as water).
     let is_port = get_structure_type_at(state, tile_idx) == Some(StructureType::Port)
-        && matches!(tile.terrain_type, TerrainType::Water | TerrainType::Ocean)
+        && tile.is_water_terrain()
         && crate::functions::port_serves(state, tile.owner, unit.owner);
 
     // "Most land units moving into a Port... unable to perform actions... applied to land units"
@@ -1056,7 +1061,9 @@ fn is_terminal(
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): a water-bound unit (Water skill: the Raychi, ships)
     // stops on any tile that is not water or ocean, flooded land and cities included (polytopia-sim's movement cost:
     // a swimmer on dry land, and a water-bound unit on flooded land, is blocked).
-    if settings.skills.contains(&SkillType::Water)
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): every boat (Carry) is water-bound too, as polytopia-sim's
+    // ships have the Water ability, so a boat that enters flooded land stops there.
+    if (settings.skills.contains(&SkillType::Water) || is_naval_unit(unit.unit_type))
         && !matches!(tile.terrain_type, TerrainType::Water | TerrainType::Ocean)
     {
         return true;
@@ -1084,22 +1091,22 @@ fn is_terminal(
         return true;
     }
 
-    if !tile.is_flooded() {
-        match tile.terrain_type {
-            TerrainType::Forest => {
-                let has_creep = settings.skills.contains(&SkillType::Creep);
-                let has_usable_road = is_roadpath_and_usable(state, unit, tile_idx);
-                // Forest blocks unless Creep or Road
-                if !has_creep && !has_usable_road {
-                    return true;
-                }
-            }
-            TerrainType::Mountain => {
-                // Mountain blocks movement (Creep no longer overcomes this penalty)
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a forest stops the move flooded or not (polytopia-sim's
+    // `finish_step` reads the terrain only). Before, a flooded forest did not.
+    match tile.terrain_type {
+        TerrainType::Forest => {
+            let has_creep = settings.skills.contains(&SkillType::Creep);
+            let has_usable_road = is_roadpath_and_usable(state, unit, tile_idx);
+            // Forest blocks unless Creep or Road
+            if !has_creep && !has_usable_road {
                 return true;
             }
-            _ => {}
         }
+        TerrainType::Mountain => {
+            // Mountain blocks movement (Creep no longer overcomes this penalty)
+            return true;
+        }
+        _ => {}
     }
 
     false
@@ -1389,17 +1396,9 @@ fn is_navigationable_terrain(
             let s = crate::settings::technology::technology_setting(t.tech_type);
             s.unlocks_terrain == Some(TerrainType::Mountain)
         }),
-        _ => {
-            // If not water/mountain, it's walkable land unless it's flooded.
-            // Flooded land is treated like water.
-            if tile.is_flooded() {
-                return tribe.tech_vanilla.iter().any(|t| {
-                    let s = crate::settings::technology::technology_setting(t.tech_type);
-                    s.unlocks_terrain == Some(TerrainType::Water)
-                });
-            }
-            true
-        }
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): flooded land is land every unit may enter (wetland is
+        // unlocked from the start, polytopia-sim's `terrain_accessible`). Before, it needed water movement.
+        _ => true,
     }
 }
 
