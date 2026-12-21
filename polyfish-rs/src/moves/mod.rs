@@ -1025,6 +1025,17 @@ fn is_terminal(
         }
     }
 
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris; polytopia-sim's movement cost): past the zone of control,
+    // a skater's step onto ice, and a Polarism owner's step onto ice (Glide), cost a step whatever else lies there
+    // (Algae included). Before, Algae on ice stopped them.
+    let glide = tile.terrain_type == TerrainType::Ice
+        && state.tribes.get(&unit.owner).is_some_and(|t| {
+            crate::settings::technology::has_technology(&t.tech_vanilla, TechnologyType::Polarism)
+        });
+    if settings.skills.contains(&SkillType::Skate) || glide {
+        return false;
+    }
+
     if tile.is_water_terrain() {
         // Navigate on to village
         if settings.skills.contains(&SkillType::Navigate)
