@@ -153,6 +153,14 @@ fn test_simulate_undo_integrity_polaris() {
     fuzz_undo(vec![TribeType::Polaris, TribeType::Bardur], 20);
 }
 
+// The same probe with Aquarion against Bardur over 20 turns (Polytopia-Bot plan 11 amendment 3: flooding and draining,
+// the Crab's autoflood, Drench, the tentacles, the bubble step, Canal and Fertilize, Atoll routes and the Lost City).
+#[test]
+#[ignore]
+fn test_simulate_undo_integrity_aquarion() {
+    fuzz_undo(vec![TribeType::Aquarion, TribeType::Bardur], 20);
+}
+
 fn fuzz_undo(tribes: Vec<TribeType>, max_turns: i32) {
     for game_seed in 0..30i64 {
         let gen_settings = polyfish::mapgen::MapGenSettings {
