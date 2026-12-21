@@ -28,6 +28,11 @@ impl TerrainSet {
         self.0 == 0
     }
 
+    /// The set's types in ascending order (a `HashSet`'s order was its hasher's).
+    pub fn iter(&self) -> impl Iterator<Item = TerrainType> + '_ {
+        TerrainType::iter().filter(move |terrain| self.contains(terrain))
+    }
+
     fn bit(terrain: TerrainType) -> Option<u16> {
         1u16.checked_shl(terrain as u32)
     }
@@ -51,6 +56,11 @@ impl StructureSet {
 
     pub fn is_empty(&self) -> bool {
         self.0 == 0
+    }
+
+    /// The set's types in ascending order (a `HashSet`'s order was its hasher's).
+    pub fn iter(&self) -> impl Iterator<Item = StructureType> + '_ {
+        StructureType::iter().filter(move |structure| self.contains(structure))
     }
 
     fn bit(structure: StructureType) -> Option<u128> {
@@ -431,6 +441,7 @@ mod set_tests {
             for t in &terrains {
                 assert_eq!(bits.contains(t), hashed.contains(t), "{t:?}");
             }
+            assert_eq!(bits.iter().collect::<HashSet<_>>(), hashed);
             let (mut bits, mut hashed) = (StructureSet::default(), HashSet::new());
             for _ in 0..(next() % 6) {
                 let s = structures[(next() as usize) % structures.len()];
@@ -440,6 +451,7 @@ mod set_tests {
             for s in &structures {
                 assert_eq!(bits.contains(s), hashed.contains(s), "{s:?}");
             }
+            assert_eq!(bits.iter().collect::<HashSet<_>>(), hashed);
         }
         // Every setting's sets, read back for every type.
         for kind in StructureType::iter() {
