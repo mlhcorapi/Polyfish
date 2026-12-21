@@ -117,7 +117,7 @@ fn dense_prediction_equals_the_original() {
                 .filter(|a| *a != Action::Resign)
                 .collect();
             let action = actions[rng.below(actions.len())].clone();
-            game.play(&action).unwrap();
+            let _ = game.play(&action).unwrap();
         }
     }
     assert!(
