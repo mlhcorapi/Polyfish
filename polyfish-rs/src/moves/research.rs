@@ -1,3 +1,5 @@
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 13, S10): the research list collects its
+// technologies in a vector, sorted and deduplicated, in place of a SipHash set that was sorted anyway.
 //! Research move
 //!
 //! Research a new technology.
@@ -95,7 +97,7 @@ pub fn generate_research_moves(state: &GameState, moves: &mut Vec<Box<dyn Move>>
     let pov_id = state.settings.current_player_turn_id;
     if let Some(tribe) = state.tribes.get(&pov_id) {
         // Collect available techs based on what we have
-        let mut available_techs = std::collections::HashSet::new();
+        let mut available_techs = Vec::new();
 
         for entry in &tribe.tech_vanilla {
             available_techs.extend(research_neighbors(entry.tech_type, tribe.tribe_type));
@@ -103,9 +105,10 @@ pub fn generate_research_moves(state: &GameState, moves: &mut Vec<Box<dyn Move>>
 
         // Sorted: a HashSet's iteration order varies between instances, so the
         // ResearchMove block landed in a different order each run and no search
-        // could be replayed (audit T3).
-        let mut available_techs: Vec<_> = available_techs.into_iter().collect();
+        // could be replayed (audit T3). A vector sorted and deduplicated holds the
+        // set's technologies in the same order (plan 13, S10).
         available_techs.sort_by_key(|t| *t as i8);
+        available_techs.dedup();
 
         for tech in available_techs {
             // Check if already discovered

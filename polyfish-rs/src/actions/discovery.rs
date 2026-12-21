@@ -1,3 +1,5 @@
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 13, S8): `predict_explorer` on dense per-tile
+// arrays; the original stays as `predict_explorer_reference`, the oracle of `tests/explorer_dense.rs`.
 //! Discovery actions
 
 use crate::actions::city::add_population;
@@ -199,7 +201,166 @@ fn explore(
 use std::collections::HashSet;
 
 /// Predict where an explorer will go and return (path, revealed_tiles)
+///
+/// Modified in the mlhcorapi/Polyfish fork (Polytopia-Bot plan 13, S8): [`predict_explorer_reference`]'s prediction on
+/// dense per-tile arrays, in place of SipHash sets and maps (each of the 12 steps scored every fog tile and cloned its
+/// map three times). The same path and the same revealed tiles, these in ascending order: the reference returns them in
+/// a set's order, which varies between runs, and every caller is order-insensitive. A board whose tile keys fall
+/// outside `0..size²`, or a start outside the board, takes the reference.
 pub fn predict_explorer(state: &GameState, start_idx: i32) -> (Vec<i32>, Vec<i32>) {
+    let size = state.settings.size;
+    let n = if size > 0 {
+        size as usize * size as usize
+    } else {
+        0
+    };
+    let in_board = |idx: i32| idx >= 0 && (idx as usize) < n;
+    if n == 0 || !in_board(start_idx) || state.tiles.iter().any(|(&idx, _)| !in_board(idx)) {
+        return predict_explorer_reference(state, start_idx);
+    }
+    let pov_id = state.settings.current_player_turn_id;
+    // The board's tiles, and the player's view (as the reference's `current_visible`).
+    let mut present = vec![false; n];
+    let mut visible = vec![false; n];
+    for (&idx, tile) in state.tiles.iter() {
+        present[idx as usize] = true;
+        visible[idx as usize] = tile.explorers.contains(&pov_id);
+    }
+    let mut explored = vec![false; n];
+    let mut scores: Vec<Option<i32>> = vec![None; n];
+    let mut next: Vec<Option<i32>> = vec![None; n];
+    let mut path_indices: Vec<i32> = vec![start_idx];
+    let mut current_tile = start_idx;
+    let mut prev_tile = -1;
+
+    for _ in 0..12 {
+        // 1. Scores for all tiles, as `calculate_explorer_scores`.
+        explorer_scores_dense(state, size, &present, &visible, &mut scores, &mut next);
+
+        // 2. Neighbors, as `get_allowed_neighbors` with the simulated view, and the best one.
+        let neighbors = allowed_neighbors_dense(state, size, current_tile, &visible);
+        if neighbors.is_empty() {
+            break; // Poof
+        }
+
+        let mut best_score = 10000;
+        let mut candidates = Vec::new();
+
+        for &n_idx in &neighbors {
+            let mut score = scores[n_idx as usize].unwrap_or(1000);
+
+            // Backtracking penalty
+            if n_idx == prev_tile {
+                score += 1;
+            }
+
+            if score < best_score {
+                best_score = score;
+                candidates.clear();
+                candidates.push(n_idx);
+            } else if score == best_score {
+                candidates.push(n_idx);
+            }
+        }
+
+        let next_tile = if candidates.is_empty() {
+            current_tile
+        } else {
+            let h = crate::hash::get_hash(state.settings.seed as u32, &[current_tile]);
+            let pick = (h as usize) % candidates.len();
+            candidates[pick]
+        };
+
+        if next_tile == current_tile {
+            break;
+        }
+
+        prev_tile = current_tile;
+        current_tile = next_tile;
+        path_indices.push(current_tile);
+
+        // Reveal the tile and its neighbours (range 1).
+        for r_idx in crate::functions::adjacent_indices(size, current_tile, 1)
+            .chain(std::iter::once(current_tile))
+        {
+            let r = r_idx as usize;
+            if !visible[r] {
+                visible[r] = true;
+                explored[r] = true;
+            }
+        }
+    }
+
+    let revealed = (0..n).filter(|&i| explored[i]).map(|i| i as i32).collect();
+    (path_indices, revealed)
+}
+
+/// `calculate_explorer_scores` on dense arrays: `scores[i]` is the score of tile `i`, `None` where the reference's map
+/// has no entry (read as 1000). `next` is a buffer of the same length.
+fn explorer_scores_dense(
+    state: &GameState,
+    size: i32,
+    present: &[bool],
+    visible: &[bool],
+    scores: &mut [Option<i32>],
+    next: &mut [Option<i32>],
+) {
+    // 1. Initial scoring for all fog tiles of the board.
+    for (i, slot) in scores.iter_mut().enumerate() {
+        *slot = (present[i] && !visible[i])
+            .then(|| score_fog_tile_dense(state, size, visible, i as i32));
+    }
+    // 2. BFS iterations (3 steps): each entry offers its score + 100 to its neighbours, which keep the lowest offer
+    // below what they hold (1000 when they hold nothing), as the reference does in any order.
+    for _ in 0..3 {
+        next.copy_from_slice(scores);
+        for (i, score) in scores.iter().enumerate() {
+            let Some(score) = *score else { continue };
+            let new_score = score + 100;
+            for n_idx in crate::functions::adjacent_indices(size, i as i32, 1) {
+                let slot = &mut next[n_idx as usize];
+                if new_score < slot.unwrap_or(1000) {
+                    *slot = Some(new_score);
+                }
+            }
+        }
+        scores.copy_from_slice(next);
+    }
+}
+
+/// `score_fog_tile` with the view as a dense array.
+fn score_fog_tile_dense(state: &GameState, size: i32, visible: &[bool], idx: i32) -> i32 {
+    let mut reveal_count = 0;
+    let mut has_lighthouse = false;
+    for r_idx in crate::functions::adjacent_indices(size, idx, 2).chain(std::iter::once(idx)) {
+        if !visible[r_idx as usize] {
+            reveal_count += 1;
+            if state.settings.version >= 114 {
+                if let Some(Some(s)) = state.structures.get(&r_idx) {
+                    if s.structure_type == StructureType::Lighthouse {
+                        has_lighthouse = true;
+                    }
+                }
+            }
+        }
+    }
+    fog_tile_score(reveal_count, has_lighthouse)
+}
+
+/// `get_allowed_neighbors(state, idx, true, Some(visible))` with the view as a dense array.
+fn allowed_neighbors_dense(state: &GameState, size: i32, idx: i32, visible: &[bool]) -> Vec<i32> {
+    let pov_id = state.settings.current_player_turn_id;
+    let Some(tribe) = state.tribes.get(&pov_id) else {
+        return Vec::new();
+    };
+    crate::functions::adjacent_indices(size, idx, 1)
+        .filter(|&n_idx| is_steppable_for_explorer(state, n_idx, tribe, visible[n_idx as usize]))
+        .collect()
+}
+
+/// The original prediction (the fork's [`predict_explorer`] before plan 13's S8), kept as the oracle of its test.
+#[doc(hidden)]
+pub fn predict_explorer_reference(state: &GameState, start_idx: i32) -> (Vec<i32>, Vec<i32>) {
     let pov_id = state.settings.current_player_turn_id;
     // Build current visibility from explorers
     let mut current_visible: HashSet<i32> = state
@@ -348,7 +509,12 @@ fn score_fog_tile(state: &GameState, visible: &HashSet<i32>, idx: i32) -> i32 {
         }
     }
 
-    reveal_count = reveal_count.clamp(1, 4);
+    fog_tile_score(reveal_count, has_lighthouse)
+}
+
+/// A fog tile's score from what uncovering it would reveal.
+fn fog_tile_score(reveal_count: i32, has_lighthouse: bool) -> i32 {
+    let reveal_count = reveal_count.clamp(1, 4);
 
     match (reveal_count, has_lighthouse) {
         (4, true) => 110,
