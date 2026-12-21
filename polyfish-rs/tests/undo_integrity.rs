@@ -145,6 +145,14 @@ fn test_simulate_undo_integrity_cymanti() {
     fuzz_undo(vec![TribeType::Cymanti, TribeType::Bardur], 20);
 }
 
+// The same probe with Polaris against Bardur over 20 turns (Polytopia-Bot plan 11 amendment 3: Freeze Area, autofreeze,
+// Break Ice, the Ice Archer's freeze, thawing, the ice banks and the climate at capture, border growth and turn start).
+#[test]
+#[ignore]
+fn test_simulate_undo_integrity_polaris() {
+    fuzz_undo(vec![TribeType::Polaris, TribeType::Bardur], 20);
+}
+
 fn fuzz_undo(tribes: Vec<TribeType>, max_turns: i32) {
     for game_seed in 0..30i64 {
         let gen_settings = polyfish::mapgen::MapGenSettings {

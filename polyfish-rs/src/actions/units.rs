@@ -643,8 +643,9 @@ pub fn step_unit_as(
         }
     }
 
-    // AutoFreeze: freezes adjacent water and enemies as the unit moves
-    if has_skill(old_type, SkillType::AutoFreeze) {
+    // AutoFreeze. Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris; polytopia-sim's `do_move`): a move that is
+    // not a push (an advance after a kill included) freezes the square round the tile reached, units included.
+    if has_skill(old_type, SkillType::AutoFreeze) && !pushed {
         undos.push(crate::actions::freeze_area(state, unit_owner, to_tile_idx));
     }
 
@@ -671,7 +672,10 @@ pub fn step_unit_as(
     let destination = &state.tiles[&to_tile_idx];
     // Rules v123 (Polytopia-Bot plan 11, row D5): a land unit embarks on a peace partner's Port as on its own (a push or
     // an advance after a kill only reaches the mover's own Port: `is_steppable_for_push`, `can_advance_onto`).
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): a Port on Ice is plain ice; nothing embarks there
+    // (polytopia-sim's embark asks for water).
     let is_port = struct_at_dest == Some(StructureType::Port)
+        && matches!(destination.terrain_type, TerrainType::Water | TerrainType::Ocean)
         && crate::functions::port_serves(state, destination.owner, unit_owner);
     let passenger = old_passenger.or(match old_type {
         UnitType::Juggernaut => Some(UnitType::Giant),
@@ -1516,9 +1520,19 @@ pub fn attack_unit(
                 .is_some_and(|t| t.explorers.contains(&defender_owner));
         // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): nothing hits back at a Convert unit (the Shaman),
         // as polytopia-sim's `can_defender_retaliate` has it.
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): nor at a Freeze unit (the Ice Archer), whose hit
+        // only freezes the survivor (polytopia-sim's attack command), and a frozen defender does not hit back
+        // (polytopia-sim's `can_defender_retaliate`).
+        let def_frozen = state
+            .tribes
+            .get(&defender_owner)
+            .and_then(|t| t.units.get(defender_idx))
+            .is_some_and(|u| u.effects.contains(&UnitEffect::Frozen));
         let can_retaliate = !def_skills.contains(&SkillType::Stiff)
+            && !def_frozen
             && !atk_skills.contains(&SkillType::Surprise)
             && !atk_skills.contains(&SkillType::Convert)
+            && !atk_skills.contains(&SkillType::Freeze)
             && distance <= def_range
             && seen;
 
@@ -1584,20 +1598,11 @@ pub fn attack_unit(
             }
         }
 
-        // Apply freeze effect if attacker has Freeze skill
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris; polytopia-sim's `freeze_unit`): a Freeze attacker
+        // freezes the unit it hit if it survived, as a freeze-area action freezes a unit (Frozen, moved and attacked,
+        // thawing at the end of its owner's turn). Before, it only added Frozen, and the defender hit back.
         if atk_skills.contains(&SkillType::Freeze) {
-            if let Some(tribe) = state.tribes.get_mut(&defender_owner) {
-                if let Some(unit) = tribe.units.get_mut(defender_idx) {
-                    unit.effects.insert(UnitEffect::Frozen);
-                }
-            }
-            undos.push(Box::new(move |s| {
-                if let Some(tribe) = s.tribes.get_mut(&defender_owner) {
-                    if let Some(unit) = tribe.units.get_mut(defender_idx) {
-                        unit.effects.remove(&UnitEffect::Frozen);
-                    }
-                }
-            }));
+            undos.push(crate::actions::freeze::freeze_unit(state, attacker_owner, def_coords));
         }
     }
 
@@ -2012,7 +2017,7 @@ pub fn summon_unit(
     force_independent: bool,
 ) -> Result<crate::moves::MoveResult, String> {
     use crate::actions::discovery::discover_tiles;
-    use crate::actions::{freeze_area, spend_stars};
+    use crate::actions::spend_stars;
     use crate::moves::MoveResult;
 
     let pov_id = state.settings.current_player_turn_id;
@@ -2055,10 +2060,8 @@ pub fn summon_unit(
     let discover_undo = discover_tiles(state, pov_id, unit_copy.as_ref(), None);
     undos.push(discover_undo);
 
-    // AutoFreeze
-    if has_skill(unit_type, SkillType::AutoFreeze) || has_skill(unit_type, SkillType::FreezeArea) {
-        undos.push(freeze_area(state, pov_id, spawn_tile_idx));
-    }
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): a trained unit freezes nothing (polytopia-sim's
+    // `do_train`); only a move does. Before, a trained Mooni or Gaami froze the square round its city.
 
     Ok(MoveResult {
         undo: crate::actions::chain_undos(undos),

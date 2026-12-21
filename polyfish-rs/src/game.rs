@@ -10,7 +10,7 @@
 
 use crate::actions::{
     self, UndoCallback, end_unit_turn, gain_stars, has_effect, start_unit_turn,
-    try_discover_other_tribes, try_remove_effect, update_exploration,
+    try_discover_other_tribes, update_exploration,
 };
 use crate::functions::{
     get_adjacent_indices, get_chebyshev_distance, get_pov_tribe, get_total_production, is_game_over,
@@ -755,6 +755,10 @@ impl Game {
             undos.push(crate::actions::structure::refresh_production_levels(state, new_pov));
             // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): Fungi grow after the income too.
             undos.push(actions::fungi_growth(state, new_pov));
+            // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris; polytopia-sim's `start_turn`): the mover's ice banks
+            // take their level, then its land takes a spreading climate back.
+            undos.push(actions::freeze::start_ice_bank_levels(state, new_pov));
+            undos.push(actions::freeze::restore_climate_at_turn_start(state, new_pov));
         }
         // Rules v123 (Polytopia-Bot plan 11, row E5): cities that gained enough population off their turn level up now.
         undos.push(crate::actions::city::start_level_ups(state, new_pov));
@@ -771,13 +775,8 @@ impl Game {
 
             for (unit_idx, is_frozen) in frozen_units {
                 if is_frozen {
-                    // Frozen units get unfrozen but their turn ends
-                    undos.push(try_remove_effect(
-                        state,
-                        new_pov,
-                        unit_idx,
-                        UnitEffect::Frozen,
-                    ));
+                    // A frozen unit's turn is spent. Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): it stays
+                    // Frozen until its owner ends this turn (polytopia-sim's `end_of_turn_effects`, `thaw_units`).
                     undos.push(end_unit_turn(state, new_pov, unit_idx));
                 } else {
                     // Normal units get their turn reset

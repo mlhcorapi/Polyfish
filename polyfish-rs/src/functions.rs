@@ -189,7 +189,14 @@ pub fn is_resource_visible_to_tribe(
                 || has(TechnologyType::Mining)
                 || has(TechnologyType::Smithery)
         }
-        ResourceType::Starfish => has(TechnologyType::Sailing) || has(TechnologyType::Navigation),
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): Polaris's Starfishing comes with Polar Warfare, after
+        // Sledding.
+        ResourceType::Starfish => {
+            has(TechnologyType::Sailing)
+                || has(TechnologyType::Navigation)
+                || has(TechnologyType::Sledding)
+                || has(TechnologyType::PolarWarfare)
+        }
         // AquaCrop (Aquarion) - requires FreeDiving (special tribes: plan 11 phase 6)
         ResourceType::AquaCrop => has(TechnologyType::FreeDiving),
     }
@@ -396,15 +403,9 @@ pub fn get_unit_movement(state: &GameState, unit: &UnitState) -> i32 {
         movement = movement.max(2) - 1;
     }
 
-    // Skate bonus: +1 movement on Ice (Resulting in 3 movement for standard skating units)
-    if has_skill(unit, SkillType::Skate) {
-        if let Some(tile) = state.tiles.get(&unit.coords.idx) {
-            if tile.is_frozen() {
-                movement += 1;
-            }
-        }
-    }
-
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris; polytopia-sim's `movement_points`): Skate adds no
+    // movement (a skater's own is larger); before, it added 1 when the unit stood on ice.
+    let _ = state;
     movement
 }
 
@@ -526,10 +527,9 @@ pub fn get_city_production(state: &GameState, city: &CityState) -> i32 {
                 // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): the Clathrus pays on its own
                 // (`get_clathrus_income`).
                 StructureType::IceBank => {
-                    // +2 stars for every 20 frozen tiles globally
-                    let frozen_count = count_frozen_tiles(state);
-                    let income = ((frozen_count / 20) * 2).min(60); // Max level 30 = 60 stars
-                    prod += income;
+                    // 2 stars a level: a level for every 20 frozen tiles on the map, at most 30 (read live, as
+                    // polytopia-sim's income does).
+                    prod += 2 * crate::actions::freeze::ice_bank_level(state);
                 }
                 // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): the Sanctuary pays on its own
                 // (`get_sanctuary_income`).
@@ -875,11 +875,10 @@ pub fn is_enemy_capital(state: &GameState, idx: i32, pov_id: PlayerId) -> bool {
     state.tiles.get(&idx).map_or(false, |t| t.capital_of != 0)
 }
 
-/// Check if a tile is frozen (has Ice terrain or Polaris climate)
+/// Check if a tile is frozen: Ice, or land of the Polaris climate. Rules v123 (Polytopia-Bot plan 11 amendment 3,
+/// Polaris; polytopia-sim's `tile_is_frozen`): water of the Polaris climate (broken ice) is not.
 pub fn is_tile_frozen(state: &GameState, idx: i32) -> bool {
-    state.tiles.get(&idx).map_or(false, |t| {
-        t.terrain_type == TerrainType::Ice || t.climate == TribeType::Polaris
-    })
+    state.tiles.get(&idx).is_some_and(crate::actions::freeze::tile_is_frozen)
 }
 
 /// Count total frozen tiles globally

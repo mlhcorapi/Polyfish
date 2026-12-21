@@ -418,7 +418,6 @@ pub fn bridge_span(state: &GameState, idx: i32) -> u8 {
 fn is_structure_unlocked(tribe: &crate::states::TribeState, struct_type: StructureType) -> bool {
     use crate::settings::structures::get_structure_setting;
     use crate::settings::technology::technology_setting;
-    use crate::types::TribeType;
 
     // Check if the structure itself is tribe-restricted
     let struct_setting = get_structure_setting(struct_type);
@@ -428,15 +427,9 @@ fn is_structure_unlocked(tribe: &crate::states::TribeState, struct_type: Structu
         }
     }
 
-    let target = if tribe.tribe_type == TribeType::Polaris && struct_type == StructureType::IceBank {
-        StructureType::Market
-    } else {
-        struct_type
-    };
-
-    if tribe.tribe_type == TribeType::Polaris && struct_type == StructureType::Market {
-        return false;
-    }
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): Trade's Market is Polaris's Ice Bank through
+    // `tribe_structure`, as Cymanti's buildings are.
+    let target = struct_type;
 
     for tech in &tribe.tech_vanilla {
         if !tech.discovered {
