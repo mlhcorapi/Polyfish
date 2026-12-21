@@ -27,8 +27,12 @@ impl Move for DestroyMove {
         let destroy_undo = crate::actions::structure::destroy_structure(state, self.target_index);
         // Rules v123 (Polytopia-Bot plan 11, rows B13 and B14): store the neighbour-given levels.
         let levels_undo = crate::actions::structure::sync_production_levels(state);
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): and the Sanctuaries on and around the tile
+        // (polytopia-sim's destroy ends with the surrounding-area check).
+        let sanctuaries_undo = crate::actions::structure::sync_sanctuaries_around(state, self.target_index);
         Ok(MoveResult {
             undo: Box::new(move |s| {
+                sanctuaries_undo(s);
                 levels_undo(s);
                 destroy_undo(s);
             }),

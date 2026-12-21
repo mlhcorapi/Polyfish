@@ -246,6 +246,12 @@ pub fn sync_production_levels(state: &mut GameState) -> UndoCallback {
         let Some(structure) = structure else { continue };
         if structure.structure_type == StructureType::Market {
             markets.push(idx);
+        } else if structure.structure_type == StructureType::Sanctuary {
+            // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): a Sanctuary's level moves only by the checks round
+            // the tile that changed (`sync_sanctuaries_around`) and at its owner's turn start, as polytopia-sim's
+            // surrounding-area check has it; this map-wide store left it to T3's other buildings. Before, any build,
+            // destroy or capture re-levelled every Sanctuary on the map.
+            continue;
         } else if let Some(level) = production_level(state, idx) {
             new_levels.insert(idx, level);
         }
@@ -472,6 +478,9 @@ pub fn build_structure(
     adjust_structure_population(state, idx, structure_type, 1, &mut undos);
     // Rules v123 (plan 11, rows B13 and B14): store the neighbour-given levels.
     undos.push(sync_production_levels(state));
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): the build's surrounding-area check levels the Sanctuaries
+    // on and around the tile (polytopia-sim's `build_level_ups`).
+    undos.push(sync_sanctuaries_around(state, idx));
 
     chain_undos(undos)
 }
