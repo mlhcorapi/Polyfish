@@ -1,3 +1,5 @@
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 13, amendment 5 item 2): a tribe's whole
+// technology tree is built once per tribe type, not walked again in every monument check.
 use crate::states::GameState;
 use crate::types::{StructureType, TaskType, TechnologyType};
 
@@ -103,23 +105,48 @@ pub fn check_task_for(state: &GameState, player_id: crate::PlayerId, task_type: 
 
 /// Whether a tribe knows every technology of its own tree: the technologies reachable from Basic through the
 /// research links, each replaced by the tribe's own version (T3's `get all tech for tribe`).
+///
+/// Polytopia-Bot plan 13 (amendment 5, item 2): the tree depends only on the tribe type, so it is built once per type
+/// ([`tribe_tree`]) and each check only looks the technologies up. The walk it replaces stopped at the first
+/// technology not known, so its answer was "every technology of the tree is known", which is this one.
 fn knows_whole_tree(tribe: &crate::states::TribeState) -> bool {
     use crate::settings::technology::has_technology;
+    tribe_tree(tribe.tribe_type)
+        .iter()
+        .all(|&tech| has_technology(&tribe.tech_vanilla, tech))
+}
+
+/// The technologies reachable from Basic through the research links for `tribe`, in the order of the walk that
+/// `knows_whole_tree` made (breadth first, Beyond Comprehension left out), built once per tribe type.
+fn tribe_tree(tribe: crate::types::TribeType) -> &'static [TechnologyType] {
+    const TRIBES: usize = 32;
+    static TREES: std::sync::LazyLock<Vec<Vec<TechnologyType>>> = std::sync::LazyLock::new(|| {
+        use strum::IntoEnumIterator;
+        let mut trees = vec![Vec::new(); TRIBES];
+        for tribe in crate::types::TribeType::iter() {
+            let id = tribe as u8 as usize;
+            assert!(id < TRIBES, "a tribe id past the table");
+            trees[id] = walk_tree(tribe);
+        }
+        trees
+    });
+    &TREES[tribe as u8 as usize]
+}
+
+/// The walk `knows_whole_tree` made before plan 13, with every technology taken as known.
+fn walk_tree(tribe: crate::types::TribeType) -> Vec<TechnologyType> {
     let mut seen = vec![TechnologyType::Basic];
     let mut at = 0;
     while at < seen.len() {
         let tech = seen[at];
         at += 1;
-        if !has_technology(&tribe.tech_vanilla, tech) {
-            return false;
-        }
-        for next in crate::moves::research::research_neighbors(tech, tribe.tribe_type) {
+        for next in crate::moves::research::research_neighbors(tech, tribe) {
             if next != TechnologyType::BeyondComprehension && !seen.contains(&next) {
                 seen.push(next);
             }
         }
     }
-    true
+    seen
 }
 
 /// Rules v123 (Polytopia-Bot plan 11, row B9): every player keeps each monument whose task it has met, even when the
@@ -155,4 +182,103 @@ pub fn remember_monuments(state: &mut GameState) -> crate::actions::UndoCallback
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tree_tests {
+    //! Polytopia-Bot plan 13 (amendment 5, item 2): the tree built once answers as the walk it replaced.
+    use super::*;
+    use crate::states::{TechnologyState, TribeState};
+    use crate::types::TribeType;
+    use strum::IntoEnumIterator;
+
+    /// `knows_whole_tree` before plan 13, word for word.
+    fn knows_whole_tree_walk(tribe: &TribeState) -> bool {
+        use crate::settings::technology::has_technology;
+        let mut seen = vec![TechnologyType::Basic];
+        let mut at = 0;
+        while at < seen.len() {
+            let tech = seen[at];
+            at += 1;
+            if !has_technology(&tribe.tech_vanilla, tech) {
+                return false;
+            }
+            for next in crate::moves::research::research_neighbors(tech, tribe.tribe_type) {
+                if next != TechnologyType::BeyondComprehension && !seen.contains(&next) {
+                    seen.push(next);
+                }
+            }
+        }
+        true
+    }
+
+    fn tribe(tribe_type: TribeType, techs: &[(TechnologyType, bool)]) -> TribeState {
+        TribeState {
+            tribe_type,
+            tech_vanilla: techs
+                .iter()
+                .map(|&(tech_type, discovered)| TechnologyState {
+                    tech_type,
+                    discovered,
+                    discovered_turn: 0,
+                })
+                .collect(),
+            ..TribeState::default()
+        }
+    }
+
+    #[test]
+    fn the_tree_answers_as_the_walk() {
+        let all: Vec<TechnologyType> = TechnologyType::iter().collect();
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move || {
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+        let mut cases = 0;
+        let mut whole = 0;
+        for tribe_type in TribeType::iter() {
+            let tree = tribe_tree(tribe_type).to_vec();
+            assert_eq!(tree[0], TechnologyType::Basic);
+            // The whole tree, the whole tree but one (each), undiscovered entries, and random sets.
+            let mut sets: Vec<Vec<(TechnologyType, bool)>> = vec![tree.iter().map(|&t| (t, true)).collect()];
+            for skip in 0..tree.len() {
+                sets.push(
+                    tree.iter()
+                        .enumerate()
+                        .map(|(i, &t)| (t, i != skip))
+                        .collect(),
+                );
+                sets.push(
+                    tree.iter()
+                        .enumerate()
+                        .filter(|&(i, _)| i != skip)
+                        .map(|(_, &t)| (t, true))
+                        .collect(),
+                );
+            }
+            for _ in 0..400 {
+                let n = (next() % 48) as usize;
+                let pool: &[TechnologyType] = if next() % 2 == 0 { &tree } else { &all };
+                let mut set: Vec<(TechnologyType, bool)> = (0..n)
+                    .map(|_| (pool[(next() as usize) % pool.len()], next() % 8 != 0))
+                    .collect();
+                if next() % 4 == 0 {
+                    set.extend(tree.iter().map(|&t| (t, true)));
+                }
+                sets.push(set);
+            }
+            for set in sets {
+                let t = tribe(tribe_type, &set);
+                let expected = knows_whole_tree_walk(&t);
+                assert_eq!(knows_whole_tree(&t), expected, "{tribe_type:?} {set:?}");
+                cases += 1;
+                whole += usize::from(expected);
+            }
+        }
+        assert!(whole > 0, "some cases know the whole tree");
+        assert!(cases > whole, "some cases do not");
+    }
 }

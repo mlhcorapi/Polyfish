@@ -1,8 +1,79 @@
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 13, S10): a unit's skills are a bit set
+// (`SkillSet`), with the same `contains`, in place of a `HashSet<SkillType>` hashed with SipHash on every lookup.
 //! Unit settings and stats
 
 use crate::types::{SkillType, TribeType, UnitType};
-use std::{collections::HashSet, sync::LazyLock};
+use std::sync::LazyLock;
 use strum::IntoEnumIterator;
+
+/// A set of skills, one bit per [`SkillType`] (every discriminant is below 64). Added in the mlhcorapi/Polyfish fork
+/// (Polytopia-Bot plan 13, S10): a unit's skills were a `HashSet<SkillType>`, whose every `contains` ran SipHash; the
+/// calls are unchanged. Iteration runs in discriminant order.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct SkillSet(u64);
+
+impl SkillSet {
+    pub const fn new() -> Self {
+        Self(0)
+    }
+
+    const fn bit(skill: SkillType) -> u64 {
+        1 << (skill as u8)
+    }
+
+    /// Adds a skill; true if it was not there.
+    pub fn insert(&mut self, skill: SkillType) -> bool {
+        let had = self.0 & Self::bit(skill) != 0;
+        self.0 |= Self::bit(skill);
+        !had
+    }
+
+    /// Removes a skill; true if it was there.
+    pub fn remove(&mut self, skill: &SkillType) -> bool {
+        let had = self.0 & Self::bit(*skill) != 0;
+        self.0 &= !Self::bit(*skill);
+        had
+    }
+
+    #[inline]
+    pub fn contains(&self, skill: &SkillType) -> bool {
+        self.0 & Self::bit(*skill) != 0
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.count_ones() as usize
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0 == 0
+    }
+
+    /// The skills in discriminant order.
+    pub fn iter(&self) -> impl Iterator<Item = SkillType> + '_ {
+        SkillType::iter().filter(|s| self.contains(s))
+    }
+}
+
+impl std::fmt::Debug for SkillSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.iter()).finish()
+    }
+}
+
+impl FromIterator<SkillType> for SkillSet {
+    fn from_iter<I: IntoIterator<Item = SkillType>>(iter: I) -> Self {
+        let mut set = Self::new();
+        for skill in iter {
+            set.insert(skill);
+        }
+        set
+    }
+}
+
+const _: () = {
+    // Every skill has a bit: the largest discriminant is below 64.
+    assert!((SkillType::DoubleAttack as u8) < 64);
+};
 
 /// Unit stat configuration
 #[derive(Debug, Clone, PartialEq)]
@@ -15,7 +86,7 @@ pub struct UnitSetting {
     pub health: f32, // todo move to Option to enfoce passenger inheritance?
     pub upgrade_from: Option<UnitType>,
     pub is_unique: bool,
-    pub skills: HashSet<SkillType>,
+    pub skills: SkillSet,
     pub is_super: bool,
     pub tribe_type: TribeType,
 }
@@ -31,7 +102,7 @@ impl Default for UnitSetting {
             health: 10.0,
             upgrade_from: None,
             is_unique: false,
-            skills: HashSet::new(),
+            skills: SkillSet::new(),
             is_super: false,
             tribe_type: TribeType::None,
         }
@@ -41,7 +112,7 @@ impl Default for UnitSetting {
 /// Helper macro to create skill sets
 macro_rules! skills {
     ($($skill:expr),* $(,)?) => {{
-        let mut set = HashSet::new();
+        let mut set = SkillSet::new();
         $(set.insert($skill);)*
         set
     }};
@@ -675,5 +746,35 @@ mod cached_settings_tests {
         for kind in UnitType::iter() {
             assert_eq!(get_unit_setting(kind), &build_unit_setting(kind), "{kind:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod skill_set_tests {
+    use super::*;
+
+    #[test]
+    fn every_skill_has_a_bit() {
+        for skill in SkillType::iter() {
+            assert!((skill as u8) < 64, "{skill:?}");
+        }
+    }
+
+    #[test]
+    fn set_semantics() {
+        let mut set = SkillSet::new();
+        assert!(set.is_empty());
+        assert!(set.insert(SkillType::Dash));
+        assert!(!set.insert(SkillType::Dash));
+        assert!(set.insert(SkillType::DoubleAttack));
+        assert!(set.contains(&SkillType::Dash) && set.contains(&SkillType::DoubleAttack));
+        assert!(!set.contains(&SkillType::Fly));
+        assert_eq!(set.len(), 2);
+        assert_eq!(
+            set.iter().collect::<Vec<_>>(),
+            vec![SkillType::Dash, SkillType::DoubleAttack]
+        );
+        assert!(set.remove(&SkillType::Dash) && !set.remove(&SkillType::Dash));
+        assert_eq!(set.len(), 1);
     }
 }
