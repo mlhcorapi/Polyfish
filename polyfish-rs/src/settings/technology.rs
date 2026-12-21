@@ -1,3 +1,5 @@
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 13, S10): `resolve_tech_for_tribe` reads a
+// table built once from the same scan.
 //! Technology settings and tech tree
 
 use crate::{
@@ -418,7 +420,37 @@ pub fn get_tech_unlocking_unit(unit_type: UnitType) -> Option<TechnologyType> {
 }
 
 /// Resolve technology replacement for a specific tribe
+///
+/// The answers come from a table built once by [`scan_tech_for_tribe`] (Polytopia-Bot plan 13, S10): the scan ran on
+/// every call, after every action (the monument check) and in every research list.
 pub fn resolve_tech_for_tribe(tech: TechnologyType, tribe: TribeType) -> TechnologyType {
+    const TRIBES: usize = 32;
+    static TABLE: std::sync::LazyLock<Vec<[TechnologyType; TRIBES]>> =
+        std::sync::LazyLock::new(|| {
+            use strum::IntoEnumIterator;
+            let tribes: Vec<TribeType> = TribeType::iter().collect();
+            assert!(
+                tribes.iter().all(|t| (*t as u8 as usize) < TRIBES),
+                "a tribe id past the table"
+            );
+            (0..256)
+                .map(|id| {
+                    let mut row = [TechnologyType::default(); TRIBES];
+                    if let Some(tech) = TechnologyType::from_repr(id as u8 as i8) {
+                        for &tribe in &tribes {
+                            row[tribe as u8 as usize] = scan_tech_for_tribe(tech, tribe);
+                        }
+                    }
+                    row
+                })
+                .collect()
+        });
+    TABLE[tech as u8 as usize][tribe as u8 as usize]
+}
+
+/// The scan behind [`resolve_tech_for_tribe`]: the first technology, in declaration order, that replaces `tech` for
+/// `tribe`, else `tech`.
+fn scan_tech_for_tribe(tech: TechnologyType, tribe: TribeType) -> TechnologyType {
     use strum::IntoEnumIterator;
     for candidate_tech in TechnologyType::iter() {
         let settings = technology_setting(candidate_tech);
