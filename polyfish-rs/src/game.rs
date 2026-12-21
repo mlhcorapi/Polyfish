@@ -3,6 +3,8 @@
 // Modified 2026-12-20 (Polytopia-Bot plan 13, S1 and S2): state stamps (fresh on every change made here, restored by no
 // undo), `clone_for_mcts` restamps, and the kept-decision module; `new`, `post_load` and `decision` name an unnamed
 // state.
+// Modified 2026-12-21 (Polytopia-Bot plan 13, S11): the explored check of rules v123 row E5 compares explorer masks
+// before counting them (`game/explored.rs`).
 //! Main Game struct
 //!
 //! This is the primary interface for running the Polytopia simulation.
@@ -24,6 +26,7 @@ use std::fs;
 use std::path::Path;
 
 mod decision;
+mod explored;
 mod kept;
 pub use decision::{Action, ActionError, Decision, TurnRotation};
 pub use kept::{KeptDecision, StateStamp, set_shadow, shadow};
@@ -355,7 +358,7 @@ impl Game {
 
         self.state.settings._are_you_sure = true;
         let mover = self.state.settings.current_player_turn_id;
-        let explored_before = Self::explored_count(&self.state);
+        let explored_before = explored::ExploredBefore::take(&self.state); // plan 13, S11
 
         let undo = if game_move.move_type() == MoveType::EndTurn {
             let end_undo = self.end_turn();
@@ -409,7 +412,7 @@ impl Game {
             // Rules v123 (plan 11, row V7): Diplomacy's capital vision, after the meeting check.
             let vision_undo = actions::discovery::capital_vision(&mut self.state);
             // Rules v123 (plan 11, row E5): an action that explored updates the routes and the mover's connections.
-            let connect_undo = if Self::explored_count(&self.state) != explored_before {
+            let connect_undo = if explored_before.changed(&self.state) {
                 actions::connection::update_capital_connections(&mut self.state, mover)
             } else {
                 actions::noop_undo()
@@ -487,7 +490,7 @@ impl Game {
         // NOTE: We deliberately do NOT set _are_you_sure = true here
         // This prevents exploration during MCTS simulations
         let mover = self.state.settings.current_player_turn_id;
-        let explored_before = Self::explored_count(&self.state);
+        let explored_before = explored::ExploredBefore::take(&self.state); // plan 13, S11
 
         let undo = if game_move.move_type() == MoveType::EndTurn {
             SIM_END_TURN_EDGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -551,7 +554,7 @@ impl Game {
             // Rules v123 (plan 11, row V7): Diplomacy's capital vision (score credit only in a simulation).
             let vision_undo = actions::discovery::capital_vision(&mut self.state);
             // Rules v123 (plan 11, row E5): an action that explored updates the routes and the mover's connections.
-            let connect_undo = if Self::explored_count(&self.state) != explored_before {
+            let connect_undo = if explored_before.changed(&self.state) {
                 actions::connection::update_capital_connections(&mut self.state, mover)
             } else {
                 actions::noop_undo()
@@ -602,7 +605,7 @@ impl Game {
 
         // Track all undos in a chain
         let mut undos: Vec<UndoCallback> = Vec::new();
-        let explored_before = Self::explored_count(state);
+        let explored_before = explored::ExploredBefore::take(state); // plan 13, S11
 
         // === CHANGE TURN === //
         let active_pov = state.settings.current_player_turn_id;
@@ -808,7 +811,7 @@ impl Game {
         undos.push(actions::discovery::capital_vision(state));
         // Rules v123 (plan 11, row E5): if the capital vision explored, the routes and the connections of the player
         // who ended the turn are updated, as after any action that explores.
-        if Self::explored_count(state) != explored_before {
+        if explored_before.changed(state) {
             undos.push(actions::connection::update_capital_connections(state, active_pov));
         }
         // Rules v123 (plan 11, row B9): the game remembers earned monuments after End Turn too.

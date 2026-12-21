@@ -1,3 +1,4 @@
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 13, S11): `PlayerIdSet::inline_mask`.
 use std::collections::BTreeSet;
 
 use serde::ser::SerializeSeq;
@@ -28,6 +29,17 @@ impl PlayerIdSet {
 
     pub fn len(&self) -> usize {
         self.mask.count_ones() as usize + self.overflow.as_ref().map_or(0, |ids| ids.len())
+    }
+
+    /// Added in the mlhcorapi/Polyfish fork (Polytopia-Bot plan 13, S11): the set as its inline mask, or `None` when
+    /// it holds an id past the mask.
+    #[inline]
+    pub(crate) fn inline_mask(&self) -> Option<u64> {
+        if self.overflow.is_none() {
+            Some(self.mask)
+        } else {
+            None
+        }
     }
 
     pub fn contains(&self, player: &PlayerId) -> bool {

@@ -1,0 +1,120 @@
+//! Added in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 13, S11): the "did this action explore?"
+//! check of rules v123 row E5, without counting every tile's explorers twice.
+//!
+//! `play_generated`, `simulate_generated_with_rotation` and `end_turn` ask whether the number of (tile, explorer)
+//! pairs changed across an action (`Game::explored_count` before and after). Counting walks every tile and counts the
+//! bits of its explorer set, twice per action. Here the "before" keeps each tile's explorer mask instead; "after"
+//! first compares the masks, and only when one differs counts both sides as before. Equal masks give equal counts,
+//! so the answer is the count comparison's in every case. A board not stored row-major, or a tile whose set holds an
+//! id past the mask, takes the count itself.
+
+use super::Game;
+use crate::states::GameState;
+
+/// The explorers before an action: every tile's mask, or the count where the masks do not cover the board.
+pub(crate) enum ExploredBefore {
+    Masks(Vec<u64>),
+    Count(usize),
+}
+
+impl ExploredBefore {
+    pub(crate) fn take(state: &GameState) -> Self {
+        let mut masks = Vec::new();
+        if state.tiles.explorer_masks(&mut masks) {
+            ExploredBefore::Masks(masks)
+        } else {
+            ExploredBefore::Count(Game::explored_count(state))
+        }
+    }
+
+    /// `Game::explored_count(state) != Game::explored_count(before)`.
+    pub(crate) fn changed(&self, state: &GameState) -> bool {
+        match self {
+            ExploredBefore::Masks(masks) => {
+                !state.tiles.explorer_masks_equal(masks)
+                    && Game::explored_count(state)
+                        != masks.iter().map(|m| m.count_ones() as usize).sum::<usize>()
+            }
+            ExploredBefore::Count(count) => Game::explored_count(state) != *count,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::research::{self, MatchConfig, Opponent};
+    use crate::types::{MapSize, MapType, TribeType};
+    use crate::{Action, TurnRotation};
+
+    /// The masks' answer is the counts' answer, before and after every action of random games, played and simulated.
+    #[test]
+    fn masks_answer_as_the_counts() {
+        let maps = [
+            MapType::Drylands,
+            MapType::Lakes,
+            MapType::Continents,
+            MapType::Archipelago,
+            MapType::WaterWorld,
+            MapType::Pangea,
+        ];
+        let tribes = [
+            TribeType::Imperius,
+            TribeType::Bardur,
+            TribeType::Oumaji,
+            TribeType::Kickoo,
+            TribeType::Hoodrick,
+            TribeType::Luxidoor,
+        ];
+        let mut x: u64 = 0xA076_1D64_78BD_642F;
+        let mut next = move || {
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+        let (mut checks, mut changed) = (0usize, 0usize);
+        for g in 0..12usize {
+            let size = if g % 2 == 0 { MapSize::Tiny } else { MapSize::Small };
+            let mut game = research::new_match_on(
+                size,
+                maps[g % maps.len()],
+                [tribes[g % tribes.len()], tribes[(g + 3) % tribes.len()]],
+                950_001 + g as i64,
+                MatchConfig::new(Opponent::Human, 2),
+            );
+            for _ply in 0..80 {
+                if game.is_game_over() {
+                    break;
+                }
+                let actions: Vec<Action> = game
+                    .legal_actions()
+                    .into_iter()
+                    .filter(|a| *a != Action::Resign)
+                    .collect();
+                let action = actions[(next() as usize) % actions.len()].clone();
+                // Simulated: the search's path.
+                let mut sim = game.clone();
+                let before = ExploredBefore::take(&sim.state);
+                let count = Game::explored_count(&sim.state);
+                let undo = sim.simulate(&action, TurnRotation::NextPlayer).expect("a legal action");
+                let expected = Game::explored_count(&sim.state) != count;
+                assert_eq!(before.changed(&sim.state), expected, "game {g}, simulated {action:?}");
+                undo(&mut sim.state);
+                assert!(!before.changed(&sim.state), "game {g}: undone");
+                checks += 1;
+                changed += usize::from(expected);
+                // Played: reveals tiles for real.
+                let before = ExploredBefore::take(&game.state);
+                let count = Game::explored_count(&game.state);
+                let _ = game.play(&action).expect("a legal action");
+                let expected = Game::explored_count(&game.state) != count;
+                assert_eq!(before.changed(&game.state), expected, "game {g}, played {action:?}");
+                checks += 1;
+                changed += usize::from(expected);
+            }
+        }
+        eprintln!("explored check: {checks} actions, {changed} explored");
+        assert!(changed > 0 && changed < checks, "{changed} of {checks} actions explored");
+    }
+}
