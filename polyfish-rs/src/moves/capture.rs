@@ -141,7 +141,10 @@ impl Move for CaptureMove {
                         if let Some(tribe) = state.tribes.get(&unit_owner) {
                             if !crate::settings::technology::has_technology(
                                 &tribe.tech_vanilla,
-                                crate::types::TechnologyType::Navigation,
+                                crate::settings::resources::harvest_tech(
+                                    crate::types::ResourceType::Starfish,
+                                    tribe.tribe_type,
+                                ),
                             ) {
                                 return Err("Cannot gather starfish without Navigation technology"
                                     .to_string());

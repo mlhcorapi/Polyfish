@@ -383,7 +383,7 @@ fn generate_capture_moves(state: &GameState, unit: &UnitState, moves: &mut Vec<B
             let tribe = &state.tribes[&unit.owner];
             if crate::settings::technology::has_technology(
                 &tribe.tech_vanilla,
-                TechnologyType::Navigation,
+                crate::settings::resources::harvest_tech(ResourceType::Starfish, tribe.tribe_type),
             ) {
                 moves.push(Box::new(CaptureMove::new(idx)));
             }
@@ -420,7 +420,7 @@ fn generate_econ_moves(state: &GameState, occupied: &OccupiedTiles, moves: &mut 
                 }
 
                 let settings = get_resource_setting(resource.resource_type);
-                let tech_ok = match settings.tech_required {
+                let tech_ok = match crate::settings::resources::harvest_tech(resource.resource_type, tribe.tribe_type) {
                     TechnologyType::Basic => true,
                     tech => crate::settings::technology::has_technology(&tribe.tech_vanilla, tech),
                 };

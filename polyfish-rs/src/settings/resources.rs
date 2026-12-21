@@ -15,6 +15,18 @@ pub struct ResourceSetting {
     pub tribe_type: Option<TribeType>,
 }
 
+/// The technology that unlocks harvesting or capturing `resource` for `tribe`: the setting's `tech_required`, except
+/// that rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris; polytopia-sim's rules data v28) give Polaris the Fishing
+/// improvement with Ice Fishing and Starfishing with Polar Warfare (Frostwork, in Fishing's place, unlocks neither).
+pub fn harvest_tech(resource: ResourceType, tribe: TribeType) -> TechnologyType {
+    let tech = get_resource_setting(resource).tech_required;
+    match (tribe, tech) {
+        (TribeType::Polaris, TechnologyType::Fishing) => TechnologyType::IceFishing,
+        (TribeType::Polaris, TechnologyType::Navigation) => TechnologyType::PolarWarfare,
+        _ => tech,
+    }
+}
+
 /// Get resource settings by type
 pub fn get_resource_setting(resource_type: ResourceType) -> ResourceSetting {
     use ResourceType::*;

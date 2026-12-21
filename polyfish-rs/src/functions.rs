@@ -189,7 +189,14 @@ pub fn is_resource_visible_to_tribe(
                 || has(TechnologyType::Mining)
                 || has(TechnologyType::Smithery)
         }
-        ResourceType::Starfish => has(TechnologyType::Sailing) || has(TechnologyType::Navigation),
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): Polaris's Starfishing comes with Polar Warfare, after
+        // Sledding.
+        ResourceType::Starfish => {
+            has(TechnologyType::Sailing)
+                || has(TechnologyType::Navigation)
+                || has(TechnologyType::Sledding)
+                || has(TechnologyType::PolarWarfare)
+        }
         // AquaCrop (Aquarion) - requires FreeDiving (special tribes: plan 11 phase 6)
         ResourceType::AquaCrop => has(TechnologyType::FreeDiving),
     }

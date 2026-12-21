@@ -574,7 +574,7 @@ pub enum StructureType {
     // EnchantAnimal = 30, // same here, more abilities
     // EnchantWhale = 31,
     Sanctuary = 32, // Elyrion: income + animal spawning implemented
-    Outpost = 33,   // Polaris: NOT implemented, see settings::structures::unimplemented_reason
+    Outpost = 33,   // Polaris: routes over ice (actions::connection), rules v123
     IceBank = 34,   // Polaris: +2 stars per 20 frozen tiles, implemented
     IceTemple = 35, // Polaris: levels and scores as a temple, implemented
     // PolarisClimate = 36, // no idea
