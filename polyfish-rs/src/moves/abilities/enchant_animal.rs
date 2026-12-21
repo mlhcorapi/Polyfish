@@ -56,6 +56,10 @@ impl Move for EnchantAnimalMove {
         undos.push(crate::actions::units::spawn_unit(
             state, pov_id, unit_type, tile_idx, true,
         ));
+        // It looks around as a trained unit does (polytopia-sim's `spawn_unit` explores; found by the rules gate: a
+        // Polytaur beside a corner found its Lighthouse there).
+        let polytaur = state.tribes.get(&pov_id).and_then(|t| t.units.last()).cloned();
+        undos.push(crate::actions::discovery::discover_tiles(state, pov_id, polytaur.as_ref(), None));
 
         Ok(MoveResult {
             undo: chain_undos(undos),
