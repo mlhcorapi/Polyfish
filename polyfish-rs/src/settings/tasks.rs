@@ -1,5 +1,7 @@
 // Modified in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 13, amendment 5 item 2): a tribe's whole
 // technology tree is built once per tribe type, not walked again in every monument check.
+// Modified 2026-12-21 (Polytopia-Bot plan 13, S3): `remember_monuments` takes the players in their stored order and
+// updates each player's monuments once.
 use crate::states::GameState;
 use crate::types::{StructureType, TaskType, TechnologyType};
 
@@ -155,24 +157,30 @@ fn walk_tree(tribe: crate::types::TribeType) -> Vec<TechnologyType> {
 /// Rules v123 (Polytopia-Bot plan 11, row B9): every player keeps each monument whose task it has met, even when the
 /// condition is later lost (stars spent, for example), as the game does (T3's `structures::remember_monuments`,
 /// run after every action and End Turn). Returns the undo, which forgets only what this call added.
+///
+/// Polytopia-Bot plan 13, S3: the players are taken in their stored order, without a sorted copy of their ids, and each
+/// player's monuments are updated once from a copy. A task's condition reads its own player and never
+/// `earned_monuments`, so the order changes nothing that is kept, and the undo removes exactly what was added.
 pub fn remember_monuments(state: &mut GameState) -> crate::actions::UndoCallback {
     use strum::IntoEnumIterator;
-    let mut ids: Vec<crate::PlayerId> = state.tribes.keys().copied().collect();
-    ids.sort_unstable();
     let mut added: Vec<(crate::PlayerId, StructureType)> = Vec::new();
-    for id in ids {
+    for slot in 0..state.tribes.len() {
+        let Some((&id, tribe)) = state.tribes.iter().nth(slot) else {
+            break;
+        };
+        let mut earned = tribe.earned_monuments;
+        let before = added.len();
         for task in TaskType::iter() {
             let structure = get_task_setting(task).structure_type;
-            let known = state
-                .tribes
-                .get(&id)
-                .is_some_and(|tribe| tribe.earned_monuments.contains(&structure));
-            if !known && check_task_for(state, id, task) {
-                if let Some(tribe) = state.tribes.get_mut(&id) {
-                    tribe.earned_monuments.insert(structure);
-                    added.push((id, structure));
-                }
+            if !earned.contains(&structure) && check_task_for(state, id, task) {
+                earned.insert(structure);
+                added.push((id, structure));
             }
+        }
+        if added.len() > before
+            && let Some(tribe) = state.tribes.get_mut(&id)
+        {
+            tribe.earned_monuments = earned;
         }
     }
     if added.is_empty() {
@@ -185,6 +193,120 @@ pub fn remember_monuments(state: &mut GameState) -> crate::actions::UndoCallback
             }
         }
     })
+}
+
+#[cfg(test)]
+mod monument_tests {
+    //! Polytopia-Bot plan 13, S3: `remember_monuments` keeps and undoes what the version before it kept and undid.
+    use super::*;
+    use crate::research::{self, MatchConfig, Opponent};
+    use crate::types::{MapSize, MapType, TribeType};
+    use crate::Action;
+
+    /// `remember_monuments` before plan 13's S3, word for word.
+    fn remember_monuments_reference(state: &mut GameState) -> crate::actions::UndoCallback {
+        use strum::IntoEnumIterator;
+        let mut ids: Vec<crate::PlayerId> = state.tribes.keys().copied().collect();
+        ids.sort_unstable();
+        let mut added: Vec<(crate::PlayerId, StructureType)> = Vec::new();
+        for id in ids {
+            for task in TaskType::iter() {
+                let structure = get_task_setting(task).structure_type;
+                let known = state
+                    .tribes
+                    .get(&id)
+                    .is_some_and(|tribe| tribe.earned_monuments.contains(&structure));
+                if !known && check_task_for(state, id, task) {
+                    if let Some(tribe) = state.tribes.get_mut(&id) {
+                        tribe.earned_monuments.insert(structure);
+                        added.push((id, structure));
+                    }
+                }
+            }
+        }
+        if added.is_empty() {
+            return Box::new(|_| {});
+        }
+        Box::new(move |s: &mut GameState| {
+            for (id, structure) in added.iter().rev() {
+                if let Some(tribe) = s.tribes.get_mut(id) {
+                    tribe.earned_monuments.remove(structure);
+                }
+            }
+        })
+    }
+
+    fn monuments(state: &GameState) -> Vec<(crate::PlayerId, crate::states::UniqueImprovements)> {
+        state.tribes.iter().map(|(&id, tribe)| (id, tribe.earned_monuments)).collect()
+    }
+
+    /// Along random games, with every player's monuments forgotten now and then (so that tasks are met again), both
+    /// versions keep the same monuments, and both undos restore the same ones.
+    #[test]
+    fn remembers_as_the_reference() {
+        let tribes = [
+            TribeType::Imperius,
+            TribeType::Bardur,
+            TribeType::Oumaji,
+            TribeType::Kickoo,
+            TribeType::Luxidoor,
+            TribeType::Cymanti,
+        ];
+        let mut x: u64 = 0xA24B_AED4_963E_E407;
+        let mut next = move || {
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+        let (mut checks, mut kept) = (0usize, 0usize);
+        for g in 0..8usize {
+            let mut game = research::new_match_on(
+                if g % 2 == 0 { MapSize::Tiny } else { MapSize::Small },
+                MapType::Drylands,
+                [tribes[g % tribes.len()], tribes[(g + 1) % tribes.len()]],
+                970_001 + g as i64,
+                MatchConfig::new(Opponent::Human, 2),
+            );
+            for ply in 0..240 {
+                if game.is_game_over() {
+                    break;
+                }
+                let mut state = game.state.clone();
+                if ply % 3 == 0 {
+                    for tribe in state.tribes.values_mut() {
+                        tribe.earned_monuments = Default::default();
+                    }
+                }
+                // Richer tribes meet the Wealth task now and then.
+                if ply % 5 == 0 {
+                    for tribe in state.tribes.values_mut() {
+                        tribe.stars += 100;
+                    }
+                }
+                let before = monuments(&state);
+                let mut reference = state.clone();
+                let undo_new = remember_monuments(&mut state);
+                let undo_ref = remember_monuments_reference(&mut reference);
+                assert_eq!(monuments(&state), monuments(&reference), "game {g} ply {ply}");
+                kept += usize::from(monuments(&state) != before);
+                undo_new(&mut state);
+                undo_ref(&mut reference);
+                assert_eq!(monuments(&state), before, "game {g} ply {ply}: undone");
+                assert_eq!(monuments(&reference), before, "game {g} ply {ply}: reference undone");
+                checks += 1;
+                let actions: Vec<Action> = game
+                    .legal_actions()
+                    .into_iter()
+                    .filter(|a| *a != Action::Resign)
+                    .collect();
+                let action = actions[(next() as usize) % actions.len()].clone();
+                let _ = game.play(&action).expect("a legal action");
+            }
+        }
+        assert!(checks > 1000 && kept > 50, "{checks} checks, {kept} that kept a monument");
+        eprintln!("monument_tests: {checks} checks, {kept} that kept a monument");
+    }
 }
 
 #[cfg(test)]
