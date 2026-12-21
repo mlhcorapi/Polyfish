@@ -11,8 +11,9 @@ fn tribe_with_tech(ids: &str) -> TribeState {
 
 #[test]
 fn tech_list_maps_unknown_ids_to_basic() {
-    // 11, 50 and 200 are gaps / out of range in the sparse TechnologyType repr.
-    let tribe = tribe_with_tech("[1, 11, 50, 200, -7]");
+    // 11, 51 and 200 are gaps / out of range in the sparse TechnologyType repr. Rules v123 (Polytopia-Bot plan 11
+    // amendment 3): 50 is now Cymanti's Mysticism, so the test uses 51.
+    let tribe = tribe_with_tech("[1, 11, 51, 200, -7]");
     let got: Vec<TechnologyType> = tribe.tech_vanilla.iter().map(|t| t.tech_type).collect();
     assert_eq!(
         got,
