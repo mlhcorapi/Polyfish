@@ -209,9 +209,11 @@ pub fn destroy_structure(state: &mut GameState, idx: i32) -> UndoCallback {
 /// The structures whose level the game keeps from their neighbours: Windmill, Sawmill, Forge (a count of the Farms,
 /// Lumber Huts or Mines around them) and Market (from those three's levels).
 fn has_neighbour_level(structure_type: StructureType) -> bool {
-    !get_structure_setting(structure_type)
-        .adjacent_types
-        .is_empty()
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): and the Sanctuary, from the game around it.
+    structure_type == StructureType::Sanctuary
+        || !get_structure_setting(structure_type)
+            .adjacent_types
+            .is_empty()
 }
 
 /// Rules v123 (Polytopia-Bot plan 11, rows B13 and B14): store every Windmill's, Sawmill's and Forge's level (the
@@ -255,6 +257,39 @@ pub fn sync_production_levels(state: &mut GameState) -> UndoCallback {
     Box::new(move |s: &mut GameState| {
         for (idx, level) in old_levels.into_iter().rev() {
             if let Some(Some(structure)) = s.structures.get_mut(&idx) {
+                structure.level = level;
+            }
+        }
+    })
+}
+
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): every Sanctuary on `idx` or next to it takes the level the
+/// game around it gives (polytopia-sim's surrounding-area check; a Sanctuary gives no population, so its level moves
+/// in one step).
+pub fn sync_sanctuaries_around(state: &mut GameState, idx: i32) -> UndoCallback {
+    let mut tiles = crate::functions::get_adjacent_indices(state, idx, 1);
+    tiles.push(idx);
+    let mut old_levels: Vec<(i32, i32)> = Vec::new();
+    for j in tiles {
+        let is_sanctuary =
+            get_structure_at(state, j).is_some_and(|s| s.structure_type == StructureType::Sanctuary);
+        if !is_sanctuary {
+            continue;
+        }
+        let level = crate::functions::sanctuary_level(state, j);
+        if let Some(Some(structure)) = state.structures.get_mut(&j) {
+            if structure.level != level {
+                old_levels.push((j, structure.level));
+                structure.level = level;
+            }
+        }
+    }
+    if old_levels.is_empty() {
+        return Box::new(|_| {});
+    }
+    Box::new(move |s: &mut GameState| {
+        for (j, level) in old_levels.into_iter().rev() {
+            if let Some(Some(structure)) = s.structures.get_mut(&j) {
                 structure.level = level;
             }
         }

@@ -957,7 +957,14 @@ fn is_terminal(
 ) -> bool {
     let settings = get_unit_setting(unit.unit_type);
     if settings.skills.contains(&SkillType::Fly) {
-        return false;
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): a flying unit stops in an enemy's zone of control
+        // like any other unit (polytopia-sim's movement cost checks the zone of control before Fly); nothing else
+        // stops it. Before, nothing did.
+        let ignores_zoc = settings.skills.contains(&SkillType::Infiltrate)
+            || settings.skills.contains(&SkillType::Creep)
+            || settings.skills.contains(&SkillType::Sneak)
+            || unit.effects.contains(&UnitEffect::Invisible);
+        return !ignores_zoc && is_adjacent_to_enemy(state, tile_idx, unit.owner, occupied);
     }
 
     let tile = state.tiles.get(&tile_idx).unwrap();

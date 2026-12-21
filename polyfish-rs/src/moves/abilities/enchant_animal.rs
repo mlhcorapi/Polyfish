@@ -32,12 +32,9 @@ impl Move for EnchantAnimalMove {
 
         let mut undos = Vec::new();
 
-        // 1. Consume Resource
-        undos.push(crate::actions::resource::consume_resource(
-            state,
-            tile_idx,
-            Some(crate::types::ResourceType::Game),
-        ));
+        // 1. Consume Resource. Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): the game is used up (a consumed
+        // build, polytopia-sim's `build`); before, it was replaced by game and stayed.
+        undos.push(crate::actions::resource::consume_resource(state, tile_idx, None));
 
         // 2. Spend Stars (Costs three stars)
         undos.push(crate::actions::spend_stars(state, cost));

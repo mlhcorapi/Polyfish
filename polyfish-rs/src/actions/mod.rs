@@ -701,66 +701,50 @@ pub fn process_start_turn_effects(state: &mut GameState, player_id: PlayerId) ->
     // (SkillType::AutoFreeze in units::step_unit) and its income by IceBank.
     // The one missing piece is the Outpost network (settings::structures::unimplemented_reason).
 
-    // Sanctuary Animal Spawning Logic
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): the Sanctuary's Attract runs after the income, in
+    // `sanctuary_attract`.
+
+    chain_undos(undos)
+}
+
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion; polytopia-sim's `attract_target`): at the start of its
+/// owner's turn (not turn 0), after the income, when its age is a multiple of its growth rate (2), each Sanctuary fills
+/// one forest with game: the first tile of the radius-1 area, column by column from the west and each column from the
+/// north, that its owner owns and that is a forest with no building and no resource. The game lands after the income is
+/// counted, so it pays from the next turn. Polyfish filled a random adjacent forest, of any owner, every 3 turns, before
+/// the income.
+pub fn sanctuary_attract(state: &mut GameState, player_id: PlayerId) -> UndoCallback {
     let mut spawns = Vec::new();
+    let width = state.settings.size;
     for (&idx, structure_opt) in state.structures.iter() {
-        if let Some(structure) = structure_opt {
-            if structure.structure_type == StructureType::Sanctuary {
-                if let Some(tile) = state.tiles.get(&idx) {
-                    if tile.owner == player_id {
-                        let age = state.settings.turn - structure.founded;
-                        // Spawns every 3 turns (turns 3, 6, 9... after building)
-                        if age > 0 && age % 3 == 0 {
-                            // Find empty adjacent forests
-                            let adj = get_adjacent_indices(state, idx, 1);
-                            let mut forest_candidates = Vec::new();
-                            for a_idx in adj {
-                                if let Some(a_tile) = state.tiles.get(&a_idx) {
-                                    if a_tile.terrain_type == TerrainType::Forest {
-                                        let has_resource = state
-                                            .resources
-                                            .get(&a_idx)
-                                            .and_then(|r| r.as_ref())
-                                            .is_some();
-                                        // Empty forest: No resource and no structure
-                                        if !has_resource
-                                            && crate::functions::get_structure_at(state, a_idx)
-                                                .is_none()
-                                        {
-                                            forest_candidates.push(a_idx);
-                                        }
-                                    }
-                                }
-                            }
-                            if !forest_candidates.is_empty() {
-                                // Select one at random using state seed for determinism
-                                use rand::SeedableRng;
-                                use rand::seq::IndexedRandom;
-                                let mut rng = rand::rngs::StdRng::seed_from_u64(
-                                    (state.initial_seed as u64)
-                                        ^ (state.settings.turn as u64)
-                                        ^ (idx as u64),
-                                );
-                                if let Some(&spawn_idx) = forest_candidates.choose(&mut rng) {
-                                    spawns.push(spawn_idx);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        let Some(structure) = structure_opt else { continue };
+        if structure.structure_type != StructureType::Sanctuary
+            || state.tiles.get(&idx).is_none_or(|t| t.owner != player_id)
+            || (state.settings.turn - structure.founded) % 2 != 0
+        {
+            continue;
+        }
+        let (x, y) = (idx % width, idx / width);
+        let target = (-1..=1)
+            .flat_map(|dx| (-1..=1).map(move |dy| (x + dx, y + dy)))
+            .filter(|&(nx, ny)| nx >= 0 && ny >= 0 && nx < width && ny < width)
+            .map(|(nx, ny)| ny * width + nx)
+            .find(|&a_idx| {
+                state
+                    .tiles
+                    .get(&a_idx)
+                    .is_some_and(|t| t.owner == player_id && t.terrain_type == TerrainType::Forest)
+                    && state.resources.get(&a_idx).and_then(|r| r.as_ref()).is_none()
+                    && crate::functions::get_structure_at(state, a_idx).is_none()
+            });
+        if let Some(spawn_idx) = target {
+            spawns.push(spawn_idx);
         }
     }
-
-    // Apply spawning
+    let mut undos: Vec<UndoCallback> = Vec::new();
     for spawn_idx in spawns {
-        undos.push(crate::actions::resource::create_resource(
-            state,
-            spawn_idx,
-            ResourceType::Game,
-        ));
+        undos.push(crate::actions::resource::create_resource(state, spawn_idx, ResourceType::Game));
     }
-
     chain_undos(undos)
 }
 

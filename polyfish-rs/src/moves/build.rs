@@ -308,6 +308,16 @@ pub(super) fn generate_build_moves_with_occupancy(
                         }
                     }
 
+                    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): a Sanctuary needs a forest beside it, any
+                    // tile's (the game's `adjacency_requirements`, polytopia-sim's `can_build_on`).
+                    if struct_type == StructureType::Sanctuary
+                        && !crate::functions::get_adjacent_indices(state, idx, 1).iter().any(|n_idx| {
+                            state.tiles.get(n_idx).is_some_and(|t| t.terrain_type == TerrainType::Forest)
+                        })
+                    {
+                        continue;
+                    }
+
 
                     moves.push(Box::new(BuildMove::new(idx, struct_type)));
                 }

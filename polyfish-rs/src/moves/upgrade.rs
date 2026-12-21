@@ -105,7 +105,7 @@ impl Move for UpgradeMove {
 const BASIC_UPGRADES: [UnitType; 2] = [UnitType::BabyDragon, UnitType::FireDragon];
 
 /// Whether `tribe` has unlocked `target` as an upgrade target.
-fn upgrade_unlocked(tribe: &crate::states::TribeState, target: UnitType) -> bool {
+pub(crate) fn upgrade_unlocked(tribe: &crate::states::TribeState, target: UnitType) -> bool {
     BASIC_UPGRADES.contains(&target)
         || tribe.tech_vanilla.iter().any(|tech| {
             crate::settings::technology::get_unlocked_units(tech.tech_type, tribe.tribe_type).contains(&target)

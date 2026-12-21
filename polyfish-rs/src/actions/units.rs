@@ -802,6 +802,22 @@ pub fn step_unit_as(
         }));
     }
 
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): a unit that grows and lands more than two turns after it
+    // was made grows up at once, a free upgrade to its next stage if the owner has that unit unlocked (polytopia-sim's
+    // `disembark`; on board it does not grow at the end of the turn, `grow_units`).
+    if let Some(land_unit_type) = disembark {
+        let now = state.settings.turn;
+        let created = state.tribes[&unit_owner].units[unit_idx].created_turn;
+        if let Some((target, _)) = crate::actions::grows_into(land_unit_type)
+            && now - created > 2
+            && crate::moves::upgrade::upgrade_unlocked(&state.tribes[&unit_owner], target)
+        {
+            if let Ok(undo) = upgrade_unit_paying(state, to_tile_idx, target, 0) {
+                undos.push(undo);
+            }
+        }
+    }
+
     let has_dash = crate::functions::has_skill(
         {
             let tribe = state.tribes.get(&unit_owner).unwrap();

@@ -729,6 +729,8 @@ impl Game {
                     undos.push(gain_stars(state, spt));
                 }
             }
+            // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): the Sanctuaries attract game after the income.
+            undos.push(actions::sanctuary_attract(state, new_pov));
             // Rules v123 (Polytopia-Bot plan 11, rows B13 and B14): after the income, which read the stored levels,
             // the mover's Windmills, Sawmills, Forges and Markets catch up with their neighbours.
             undos.push(crate::actions::structure::refresh_production_levels(state, new_pov));
