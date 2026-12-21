@@ -469,7 +469,9 @@ fn step_targets<'a>(
     occupied: &'a OccupiedTiles,
 ) -> impl Iterator<Item = i32> + use<'a> {
     let source = unit.coords.idx;
-    let reachable = if unit.moved {
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): a tail segment (a unit with a leader) never moves on its
+    // own; it follows its leader (polytopia-sim's `move_destinations`).
+    let reachable = if unit.moved || unit.parent_unit_idx.is_some() {
         Default::default()
     } else {
         compute_reachable_tiles(state, unit, occupied)
@@ -573,11 +575,9 @@ fn compute_reachable_tiles(
     unit: &UnitState,
     occupied: &OccupiedTiles,
 ) -> std::collections::BTreeMap<i32, f32> {
-    let mut effective_movement = crate::functions::get_unit_movement(state, unit) as f32;
-    // Cap movement at 1 if unit has segments attached
-    if unit.child_unit_idx.is_some() {
-        effective_movement = 1.0;
-    }
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): a unit with a tail moves as far as any other
+    // (polytopia-sim's `move_destinations`); Polyfish capped it at one tile.
+    let effective_movement = crate::functions::get_unit_movement(state, unit) as f32;
     let mut reachable = std::collections::BTreeMap::new();
     let mut open_list = std::collections::BinaryHeap::new();
 
@@ -815,11 +815,9 @@ fn compute_shortest_path_dijkstra(
     unit: &UnitState,
     target_idx: i32,
 ) -> Option<Vec<i32>> {
-    let mut effective_movement = crate::functions::get_unit_movement(state, unit) as f32;
-    // Cap movement at 1 if unit has segments attached
-    if unit.child_unit_idx.is_some() {
-        effective_movement = 1.0;
-    }
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): a unit with a tail moves as far as any other
+    // (polytopia-sim's `move_destinations`); Polyfish capped it at one tile.
+    let effective_movement = crate::functions::get_unit_movement(state, unit) as f32;
     let mut reachable = std::collections::HashMap::new();
     let mut parent = std::collections::HashMap::new();
     let mut open_list = std::collections::BinaryHeap::new();
@@ -960,8 +958,8 @@ fn is_terminal(
         // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): a flying unit stops in an enemy's zone of control
         // like any other unit (polytopia-sim's movement cost checks the zone of control before Fly); nothing else
         // stops it. Before, nothing did.
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): Creep no longer ignores it (below).
         let ignores_zoc = settings.skills.contains(&SkillType::Infiltrate)
-            || settings.skills.contains(&SkillType::Creep)
             || settings.skills.contains(&SkillType::Sneak)
             || unit.effects.contains(&UnitEffect::Invisible);
         return !ignores_zoc && is_adjacent_to_enemy(state, tile_idx, unit.owner, occupied);
@@ -989,9 +987,11 @@ fn is_terminal(
     }
 
     // Zone of Control (ZOC)
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): Creep does not ignore it (polytopia-sim's movement cost
+    // checks the zone of control before Creep; only Sneak, Hide and invisibility pass), so a Kiton or a Centipede stops
+    // next to an enemy.
     if is_adjacent_to_enemy(state, tile_idx, unit.owner, occupied) {
         let ignores_zoc = settings.skills.contains(&SkillType::Infiltrate)
-            || settings.skills.contains(&SkillType::Creep)
             || settings.skills.contains(&SkillType::Sneak)
             || unit.effects.contains(&UnitEffect::Invisible);
         if !ignores_zoc {
@@ -1014,13 +1014,32 @@ fn is_terminal(
         }
     }
 
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): a water-bound unit (Water skill: the Raychi, ships)
+    // stops on any tile that is not water or ocean, flooded land and cities included (polytopia-sim's movement cost:
+    // a swimmer on dry land, and a water-bound unit on flooded land, is blocked).
+    if settings.skills.contains(&SkillType::Water)
+        && !matches!(tile.terrain_type, TerrainType::Water | TerrainType::Ocean)
+    {
+        return true;
+    }
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): any swimmer (Float: ships, amphibious units such as the
+    // Boomchi) stops on dry land, land that is not flooded (polytopia-sim's movement cost: Swim onto it is blocked).
+    if settings.skills.contains(&SkillType::Float)
+        && !matches!(tile.terrain_type, TerrainType::Water | TerrainType::Ocean)
+        && !tile.is_flooded()
+    {
+        return true;
+    }
+
     // blocking terrain (Rough Terrain)
     // "Units cannot move through them (they can move onto them, but no further in the same turn)"
     // Flooded rough terrain usually acts like water (not terminal for aquatic)
-    // Algae is Rough Terrain (stops movement)
+    // Algae is Rough Terrain (stops movement). Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): only for a
+    // land-bound unit (polytopia-sim's `finish_step`), so not for a swimmer (Float) either.
     if tile.is_algae()
         && !settings.skills.contains(&SkillType::Creep)
         && !settings.skills.contains(&SkillType::Fly)
+        && !settings.skills.contains(&SkillType::Float)
     // Respect "stops the movement of units without the creep or fly unit skills"
     {
         return true;
@@ -1152,6 +1171,18 @@ fn generate_attack_moves(
     }
 }
 
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): whether a Segment of `owner` next to `from` could stand on
+/// `at` (polytopia-sim's `segment_accessible`, the path finder's test), for an Eat unit's new segment.
+pub fn segment_may_stand(state: &GameState, owner: PlayerId, from: i32, at: i32) -> bool {
+    let probe = UnitState {
+        owner,
+        unit_type: UnitType::Segment,
+        coords: crate::coords::Coords::from_index(from, state.settings.size),
+        ..Default::default()
+    };
+    is_steppable(state, &probe, at, true, None)
+}
+
 fn is_steppable(
     state: &GameState,
     unit: &UnitState,
@@ -1174,10 +1205,12 @@ fn is_steppable(
         return false;
     }
 
-    // SkillType::Water units can only move on water/ocean/flooded tiles
+    // SkillType::Water units can only move on water/ocean/flooded tiles, and (Rules v123, Polytopia-Bot plan 11
+    // amendment 3, Cymanti) onto a city or village, as polytopia-sim's `terrain_accessible` lets any unit.
     if settings.skills.contains(&SkillType::Water) {
-        let is_water_like =
-            matches!(terrain, TerrainType::Water | TerrainType::Ocean) || tile.is_flooded();
+        let is_water_like = matches!(terrain, TerrainType::Water | TerrainType::Ocean)
+            || tile.is_flooded()
+            || get_structure_type_at(state, idx) == Some(StructureType::Village);
         if !is_water_like {
             return false;
         }
@@ -1261,11 +1294,13 @@ fn is_navigationable_terrain(
     }
 
     if has_skill(unit_type, SkillType::Water) {
-        // Restricted to water/ocean/algae/ice/flooded land
+        // Restricted to water/ocean/algae/ice/flooded land. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti):
+        // and any city or village, which every unit may enter (polytopia-sim's `terrain_accessible`).
         let is_water_like = matches!(terrain, TerrainType::Water | TerrainType::Ocean)
             || tile.is_algae()
             || tile.is_frozen()
-            || tile.is_flooded();
+            || tile.is_flooded()
+            || get_structure_type_at(state, tile.coords.idx) == Some(StructureType::Village);
         return is_water_like;
     }
 

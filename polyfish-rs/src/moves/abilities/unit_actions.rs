@@ -51,8 +51,12 @@ pub fn generate_unit_action_moves_for_unit(
         moves.push(Box::new(DisbandMove::new(idx)));
     }
 
-    // Recover
-    if unit.health < get_unit_max_health(unit) {
+    // Recover. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's `can_recover`: not a tail
+    // segment, not frozen, and hurt or poisoned (a poisoned unit at full health recovers to be cured).
+    if unit.parent_unit_idx.is_none()
+        && !has_effect(unit, UnitEffect::Frozen)
+        && (unit.health < get_unit_max_health(unit) || has_effect(unit, UnitEffect::Poison))
+    {
         moves.push(Box::new(RecoverMove::new(idx)));
     }
 

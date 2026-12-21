@@ -876,7 +876,9 @@ pub fn step_unit_as(
         }
     }));
 
-    // Segment chain following: Move child to parent's old position
+    // Segment chain following: Move child to parent's old position. Rules v123 (Polytopia-Bot plan 11 amendment 3,
+    // Cymanti): only when it is no longer next to the tile its leader reached (polytopia-sim's `followers_follow`); a
+    // follower that stays keeps its own tail in place.
     if let Some(child_idx) = {
         state
             .tribes
@@ -884,8 +886,14 @@ pub fn step_unit_as(
             .and_then(|t| t.units.get(unit_idx))
             .and_then(|u| u.child_unit_idx)
     } {
-        // Move child to this unit's previous position
-        undos.push(step_unit(state, unit_owner, child_idx, old_tile_idx, true));
+        let child_tile = state.tribes[&unit_owner].units.get(child_idx).map(|u| u.coords.idx);
+        let adjacent = child_tile.is_some_and(|c| {
+            crate::functions::get_chebyshev_distance(c, to_tile_idx, state.settings.size) < 2
+        });
+        if !adjacent {
+            // Move child to this unit's previous position
+            undos.push(step_unit(state, unit_owner, child_idx, old_tile_idx, true));
+        }
     }
 
     crate::actions::chain_undos(undos)
@@ -1375,6 +1383,11 @@ pub fn attack_unit(
         .unwrap_or(attacker_idx);
 
     if defender_health_after <= 0.0 {
+        let advance_terrain = state
+            .tribes
+            .get(&attacker_owner)
+            .and_then(|t| t.units.get(attacker_idx))
+            .is_some_and(|u| can_advance_onto(state, u, def_coords));
         // Remove defender
         undos.push(remove_unit(
             state,
@@ -1391,77 +1404,13 @@ pub fn attack_unit(
             .and_then(|t| t.units.iter().position(|u| u.coords.idx == atk_coords))
             .unwrap_or(attacker_idx);
 
-        // Eat: Spawn segment when Centipede kills via attack (not retaliation)
-        if atk_skills.contains(&SkillType::Eat) {
-            let atk_prev_idx = {
-                state
-                    .tribes
-                    .get(&attacker_owner)
-                    .and_then(|t| t.units.get(attacker_idx))
-                    .map(|u| u.prev_coords.idx)
-                    .unwrap_or(-1)
-            };
-
-            if atk_prev_idx >= 0 && state.tiles.contains_key(&atk_prev_idx) {
-                // Check if tile is unoccupied
-                let tile_occupied = crate::functions::get_unit_at(state, atk_prev_idx).is_some();
-
-                if !tile_occupied {
-                    // Spawn segment at previous position
-                    let new_segment_idx = state
-                        .tribes
-                        .get(&attacker_owner)
-                        .map(|t| t.units.len())
-                        .unwrap_or(0);
-
-                    undos.push(spawn_unit(
-                        state,
-                        attacker_owner,
-                        crate::types::UnitType::Segment,
-                        atk_prev_idx,
-                        false,
-                    ));
-
-                    // Link segment to parent
-                    if let Some(tribe) = state.tribes.get_mut(&attacker_owner) {
-                        let old_child_idx_value =
-                            tribe.units.get(attacker_idx).and_then(|u| u.child_unit_idx);
-
-                        // Set segment's parent to be the attacker
-                        if let Some(segment) = tribe.units.get_mut(new_segment_idx) {
-                            segment.parent_unit_idx = Some(attacker_idx);
-                            segment.child_unit_idx = old_child_idx_value;
-                        }
-
-                        // Update old child's parent if exists
-                        if let Some(old_child_idx) = old_child_idx_value {
-                            if let Some(old_child) = tribe.units.get_mut(old_child_idx) {
-                                old_child.parent_unit_idx = Some(new_segment_idx);
-                                undos.push(Box::new(move |s| {
-                                    if let Some(t) = s.tribes.get_mut(&attacker_owner) {
-                                        if let Some(u) = t.units.get_mut(old_child_idx) {
-                                            u.parent_unit_idx = Some(attacker_idx);
-                                        }
-                                    }
-                                }));
-                            }
-                        }
-
-                        // Set attacker's child to new segment
-                        if let Some(attacker) = tribe.units.get_mut(attacker_idx) {
-                            attacker.child_unit_idx = Some(new_segment_idx);
-                            undos.push(Box::new(move |s| {
-                                if let Some(t) = s.tribes.get_mut(&attacker_owner) {
-                                    if let Some(u) = t.units.get_mut(attacker_idx) {
-                                        u.child_unit_idx = old_child_idx_value;
-                                    }
-                                }
-                            }));
-                        }
-                    }
-                }
-            }
-        }
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): an Eat unit grows its tail after the advance, at the
+        // tail's end (`eat`); Polyfish put the new segment behind the head, on the tile it attacked from.
+        let chain_before = if atk_skills.contains(&SkillType::Eat) {
+            chain_tiles(state, attacker_owner, attacker_idx)
+        } else {
+            Vec::new()
+        };
 
         // Move attacker to defender's position if melee
         let atk_settings = get_unit_setting({
@@ -1474,12 +1423,7 @@ pub fn attack_unit(
         });
 
         if atk_settings.range < 2 {
-            let can_step = state
-                .tribes
-                .get(&attacker_owner)
-                .and_then(|t| t.units.get(attacker_idx))
-                .map(|u| can_advance_onto(state, u, def_coords))
-                .unwrap_or(false);
+            let can_step = advance_terrain && get_true_unit_at(state, def_coords).is_none();
 
             if can_step {
                 undos.push(step_unit(
@@ -1491,6 +1435,9 @@ pub fn attack_unit(
                 ));
                 advanced = true;
             }
+        }
+        if atk_skills.contains(&SkillType::Eat) {
+            undos.push(eat(state, attacker_owner, attacker_idx, atk_coords, def_coords, &chain_before));
         }
     } else {
         // Apply retaliation damage to attacker (skip if defender has Stiff, attacker has Surprise, or is out of range)
@@ -1545,6 +1492,11 @@ pub fn attack_unit(
                     }
                 }
             }));
+            // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): the hit back is an attack on the attacker, which
+            // loses Boosted, Swift and Bubble (polytopia-sim's `perform_attack`).
+            for effect in [UnitEffect::Boosted, UnitEffect::Swift, UnitEffect::Bubble] {
+                undos.push(crate::actions::try_remove_effect(state, attacker_owner, attacker_idx, effect));
+            }
 
             // Check if attacker died from retaliation
             let attacker_health_after = {
@@ -1710,10 +1662,10 @@ fn persist_has_target(state: &GameState, unit: &UnitState) -> bool {
 /// Climbing, and water or ocean only by a bridge, Algae, or its owner's own port when it can enter that water (Fishing
 /// for water, Sailing for ocean) and can embark. The gate found Polyfish letting a boat advance onto ocean without
 /// Sailing (three cases); the other terms follow T3's code and were not seen to differ.
+///
+/// Rules v123 (plan 11 amendment 3, Cymanti): the caller judges this before the kill and checks the tile is then free,
+/// as polytopia-sim decides the advance in its battle query, so the Algae of a poisoned victim's spores opens no water.
 fn can_advance_onto(state: &GameState, unit: &UnitState, idx: i32) -> bool {
-    if get_true_unit_at(state, idx).is_some() {
-        return false;
-    }
     let Some(tile) = state.tiles.get(&idx) else {
         return false;
     };
@@ -2334,6 +2286,92 @@ pub fn steps_onto_poison(state: &GameState, owner: PlayerId, unit_type: UnitType
         Some(StructureType::Fungi | StructureType::Clathrus)
     ) && state.tribes.get(&owner).is_some_and(|t| t.tribe_type != crate::types::TribeType::Cymanti)
         && !has_skill(unit_type, SkillType::Fly)
+}
+
+/// The facing from `from` to `to` (polytopia-sim's `direction_of`): SW, W, NW, N, NE, E, SE, S as 0 to 7 for a step,
+/// 8 for none, and the nearest of the eight for a longer vector (`direction_from_vector`).
+fn direction_of(state: &GameState, from: i32, to: i32) -> i32 {
+    let size = state.settings.size;
+    let (dx, dy) = (to % size - from % size, to / size - from / size);
+    if dx.abs().max(dy.abs()) < 2 {
+        return DIRECTIONS.iter().position(|&d| d == (dx, dy)).map_or(8, |d| d as i32);
+    }
+    let mut best = 0;
+    let mut dir = 0;
+    for (d, &(ex, ey)) in DIRECTIONS.iter().enumerate() {
+        let weight = if ex * ex + ey * ey == 1 { 0x571 } else { 0x3d9 };
+        let value = (ex * dx + ey * dy) * weight;
+        if value > best {
+            best = value;
+            dir = d as i32;
+        }
+    }
+    dir
+}
+
+/// polytopia-sim's direction deltas, indexed by facing.
+const DIRECTIONS: [(i32, i32); 8] = [(-1, -1), (-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1)];
+
+/// The tiles of a unit's tail, its own first (unit index, tile).
+fn chain_tiles(state: &GameState, owner: PlayerId, head: usize) -> Vec<(usize, i32)> {
+    let mut out = Vec::new();
+    let mut next = Some(head);
+    while let Some(i) = next {
+        let Some(u) = state.tribes.get(&owner).and_then(|t| t.units.get(i)) else { break };
+        if out.iter().any(|&(j, _)| j == i) {
+            break;
+        }
+        out.push((i, u.coords.idx));
+        next = u.child_unit_idx;
+    }
+    out
+}
+
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's `eat`, after an Eat unit's kill (and its
+/// advance). A new Segment (no home, used up) joins the end of the tail, on the first free tile round the last unit
+/// that a Segment could stand on, searched from behind that unit's facing outwards; none fits, none grows. Polyfish
+/// does not keep facings, so the facing is the one this attack gave (`before`: the chain's tiles before the advance).
+fn eat(state: &mut GameState, owner: PlayerId, head: usize, origin: i32, target: i32, before: &[(usize, i32)]) -> UndoCallback {
+    let chain = chain_tiles(state, owner, head);
+    let Some(&(tail, tail_tile)) = chain.last() else {
+        return Box::new(|_| {});
+    };
+    let facing = if tail == head {
+        direction_of(state, origin, target)
+    } else {
+        match before.iter().find(|&&(i, _)| i == tail) {
+            Some(&(_, old)) if old != tail_tile => direction_of(state, old, tail_tile),
+            _ => state.tribes[&owner].units[tail].direction,
+        }
+    };
+    let size = state.settings.size;
+    let base = (facing + 4) % 8;
+    for k in 1..=8i32 {
+        let off = k / (if (k - 1) % 2 == 0 { 2 } else { -2 });
+        let (dx, dy) = DIRECTIONS[(base + off).rem_euclid(8) as usize];
+        let (x, y) = (tail_tile % size + dx, tail_tile / size + dy);
+        if x < 0 || y < 0 || x >= size || y >= size {
+            continue;
+        }
+        let at = y * size + x;
+        if get_true_unit_at(state, at).is_some() || !crate::moves::segment_may_stand(state, owner, tail_tile, at) {
+            continue;
+        }
+        let mut undos = vec![spawn_unit(state, owner, UnitType::Segment, at, true)];
+        let tribe = state.tribes.get_mut(&owner).unwrap();
+        let new_idx = tribe.units.len() - 1;
+        tribe.units[new_idx].parent_unit_idx = Some(tail);
+        tribe.units[tail].child_unit_idx = Some(new_idx);
+        undos.push(Box::new(move |s: &mut GameState| {
+            if let Some(u) = s.tribes.get_mut(&owner).and_then(|t| t.units.get_mut(tail)) {
+                u.child_unit_idx = None;
+            }
+        }));
+        let segment = state.tribes[&owner].units[new_idx].clone();
+        undos.push(crate::actions::discovery::discover_tiles(state, owner, Some(&segment), None));
+        return crate::actions::chain_undos(undos);
+    }
+    Box::new(|_| {})
 }
 
 /// Poison a unit
