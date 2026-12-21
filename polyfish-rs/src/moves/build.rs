@@ -245,6 +245,19 @@ pub(super) fn generate_build_moves_with_occupancy(
 
                 // 2. Terrain-based structures
                 for &(struct_type, ref settings) in &unlocked_structures {
+                    if struct_type == StructureType::Algae {
+                        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): Algae is discrete, so a building does
+                        // not block it; its `creates` block it on a tile with Algae already or with fruit
+                        // (polytopia-sim's `can_build_on`).
+                        if settings.terrain_types.contains(&tile.terrain_type)
+                            && !tile.is_algae()
+                            && state.resources.get(&idx).and_then(|r| r.as_ref()).map(|r| r.resource_type)
+                                != Some(crate::types::ResourceType::Fruit)
+                        {
+                            moves.push(Box::new(BuildMove::new(idx, struct_type)));
+                        }
+                        continue;
+                    }
                     if struct_type != StructureType::Road {
                         if existing_struct.is_some() {
                             continue;
@@ -258,8 +271,7 @@ pub(super) fn generate_build_moves_with_occupancy(
                         continue;
                     }
 
-                    let terrain_valid = settings.terrain_types.contains(&tile.terrain_type) && !tile.is_algae();
-                    if !terrain_valid {
+                    if !terrain_allows(&settings.terrain_types, tile) {
                         continue;
                     }
 
@@ -294,18 +306,6 @@ pub(super) fn generate_build_moves_with_occupancy(
                         && (bridge_span(state, idx) == 0 || tile.is_flooded())
                     {
                         continue;
-                    }
-
-                    if struct_type == StructureType::Clathrus {
-                        let adj = crate::functions::get_adjacent_indices(state, idx, 1);
-                        let has_adj_algae = adj.iter().any(|&n_idx| {
-                            state.tiles.get(&n_idx).map_or(false, |t| {
-                                t.is_algae() && state.tiles.get(&n_idx).unwrap().owner == pov_id
-                            })
-                        });
-                        if !has_adj_algae {
-                            continue;
-                        }
                     }
 
                     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): a Sanctuary needs a forest beside it, any
@@ -362,8 +362,7 @@ pub(super) fn generate_build_moves_with_occupancy(
                 if let Some(road) = road
                     && !tile.has_road
                     && structure != Some(StructureType::Village)
-                    && road.terrain_types.contains(&tile.terrain_type)
-                    && !tile.is_algae()
+                    && terrain_allows(&road.terrain_types, tile)
                 {
                     moves.push(Box::new(BuildMove::new(idx, StructureType::Road)));
                 }
@@ -378,6 +377,21 @@ pub(super) fn generate_build_moves_with_occupancy(
             }
         }
     }
+}
+
+/// Whether a tile meets a structure's terrain list (polytopia-sim's `requirement_met`). Rules v123 (Polytopia-Bot plan 11
+/// amendment 3): a tile with Algae or Flooded counts as Wetland unless it is a forest, and a flooded forest as Mangrove.
+/// Before, a tile with Algae took no building at all.
+pub fn terrain_allows(
+    terrains: &std::collections::HashSet<TerrainType>,
+    tile: &crate::states::TileState,
+) -> bool {
+    let terrain = tile.terrain_type;
+    terrains.contains(&terrain)
+        || ((tile.is_algae() || tile.is_flooded())
+            && terrain != TerrainType::Forest
+            && terrains.contains(&TerrainType::Wetland))
+        || (tile.is_flooded() && terrain == TerrainType::Forest && terrains.contains(&TerrainType::Mangrove))
 }
 
 /// Rules v123 (Polytopia-Bot plan 11, row B3): the direction a bridge on `idx` would span, read from the true terrain

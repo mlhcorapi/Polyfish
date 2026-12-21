@@ -625,73 +625,46 @@ pub fn process_start_turn_effects(state: &mut GameState, player_id: PlayerId) ->
         }
     }
 
-    // 2. Fungi Logic (Cymanti Growth)
-    let (has_recycling, recycling_discovered_turn) =
-        if let Some(tribe) = state.tribes.get(&player_id) {
-            let tech = tribe
-                .tech_vanilla
-                .iter()
-                .find(|t| t.tech_type == TechnologyType::Recycling);
-            (tech.is_some(), tech.map(|t| t.discovered_turn).unwrap_or(0))
-        } else {
-            (false, 0)
-        };
-
-    let fungi_indices: Vec<i32> = state
-        .structures
-        .iter()
-        .filter(|(_, s)| {
-            s.as_ref()
-                .map(|st| st.structure_type == StructureType::Fungi)
-                .unwrap_or(false)
-        })
-        .map(|(&idx, _)| idx)
-        .collect();
-
-    for f_idx in fungi_indices {
-        // Growth can only happen if you own the tile
-        let owner_id = state.tiles.get(&f_idx).map(|t| t.owner).unwrap_or(0);
-        if owner_id == player_id {
-            let mut leveled_up = false;
-            let mut new_level = 0;
-
-            if let Some(structure) = state.structures.get_mut(&f_idx).and_then(|s| s.as_mut()) {
-                // Growth requirement: turn - founded > 0 (prevents same-turn growth)
-                let age = state.settings.turn - structure.founded;
-                let max_level = if state.settings.version < 115 {
-                    3
-                } else {
-                    if has_recycling { 3 } else { 2 }
-                };
-
-                let can_grow = if structure.level == 1 {
-                    age > 0
-                } else if structure.level == 2 {
-                    // Force wait +1 turn after research: turn must be > discovery turn
-                    has_recycling && state.settings.turn > (recycling_discovered_turn + 1)
-                } else {
-                    false
-                };
-
-                if structure.level < max_level && can_grow {
-                    structure.level += 1;
-                    new_level = structure.level;
-                    leveled_up = true;
+    // 2. Fungi growth. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's start of turn for a
+    // `patina` building: at the start of its owner's turn, a Fungi's level moves one step at a time to its age in turns
+    // (its growth rate is 1), at most 1, or 2 while the owner has Recycling (Microbes); each step gives or takes 1
+    // population from the city that rules the tile. Polyfish counts the game's level 0 as 1. Before, the second level
+    // waited for the turn after Recycling's research and was never lost.
+    if state.settings.turn > 0 {
+        let microbes = state.tribes.get(&player_id).is_some_and(|t| {
+            crate::settings::technology::has_technology(&t.tech_vanilla, TechnologyType::Recycling)
+        });
+        let turn = state.settings.turn;
+        let steps: Vec<(i32, i32)> = state
+            .structures
+            .iter()
+            .filter_map(|(&idx, s)| {
+                let s = s.as_ref().filter(|s| s.structure_type == StructureType::Fungi)?;
+                if state.tiles.get(&idx).is_none_or(|t| t.owner != player_id) {
+                    return None;
                 }
-            }
-
-            if leveled_up {
-                println!("Fungi leveled up to level {}", new_level);
-                // Undo level change
-                undos.push(Box::new(move |s| {
+                let target = 1 + (turn - s.founded).clamp(0, 1 + microbes as i32);
+                (target != s.level).then_some((idx, target - s.level))
+            })
+            .collect();
+        for (f_idx, delta) in steps {
+            if let Some(structure) = state.structures.get_mut(&f_idx).and_then(|s| s.as_mut()) {
+                structure.level += delta;
+                undos.push(Box::new(move |s: &mut GameState| {
                     if let Some(st) = s.structures.get_mut(&f_idx).and_then(|x| x.as_mut()) {
-                        st.level -= 1;
+                        st.level -= delta;
                     }
                 }));
-
-                // Add population to city whenever it levels up
-                if let Some(city) = crate::functions::get_city_owning_tile(state, f_idx) {
-                    undos.push(crate::actions::city::add_population(state, city.idx, 1));
+            }
+            let city = state
+                .tiles
+                .get(&f_idx)
+                .and_then(|t| t.ruling_city_coords)
+                .map(|c| c.idx)
+                .filter(|&c| crate::functions::get_city_at(state, c).is_some());
+            if let Some(city) = city {
+                for _ in 0..delta.abs() {
+                    undos.push(crate::actions::city::add_population(state, city, delta.signum()));
                 }
             }
         }

@@ -444,6 +444,11 @@ pub fn build_structure(
         undos.push(spend_stars(state, cost));
     }
 
+    if structure_type == StructureType::Algae {
+        undos.push(build_algae(state, idx));
+        return chain_undos(undos);
+    }
+
     // 2. Create structure
     undos.push(create_structure(state, idx, structure_type, 1));
 
@@ -451,6 +456,33 @@ pub fn build_structure(
     // Rules v123 (plan 11, rows B13 and B14): store the neighbour-given levels.
     undos.push(sync_production_levels(state));
 
+    chain_undos(undos)
+}
+
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): Algae is a discrete build (polytopia-sim's `build_improvement`
+/// for the rules data's `creates`): the tile gets the Algae effect, and fruit unless the builder sees a resource there; it
+/// becomes wetland, so the builder's connections are updated. No building is stored and no population is given. Before,
+/// Algae was a building that gave its city 1 population.
+pub fn build_algae(state: &mut GameState, idx: i32) -> UndoCallback {
+    let mut undos: Vec<UndoCallback> = Vec::new();
+    if let Some(tile) = state.tiles.get_mut(&idx)
+        && tile.effects.insert(crate::TileEffect::Algae)
+    {
+        undos.push(Box::new(move |s: &mut GameState| {
+            if let Some(t) = s.tiles.get_mut(&idx) {
+                t.effects.remove(&crate::TileEffect::Algae);
+            }
+        }));
+    }
+    if crate::functions::get_resource_at(state, idx).is_none() {
+        undos.push(crate::actions::resource::consume_resource(
+            state,
+            idx,
+            Some(crate::types::ResourceType::Fruit),
+        ));
+    }
+    let pov_id = state.settings.current_player_turn_id;
+    undos.push(crate::actions::connection::update_capital_connections(state, pov_id));
     chain_undos(undos)
 }
 

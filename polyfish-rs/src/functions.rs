@@ -171,12 +171,14 @@ pub fn is_resource_visible_to_tribe(
     // Rules v123 (Polytopia-Bot plan 11, row V1): a resource shows once its improvement is unlocked or
     // unlockable. Fruit, game and fish always; crop and metal with any tech of their branch; starfish from Sailing.
     let has = |t: TechnologyType| has_technology(&tribe.tech_vanilla, t);
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti; polytopia-sim's `resource_visible_to`): Cymanti's Farming
+    // unlocks Fungi, which needs spores, in place of the Farm, which needs crop; so Cymanti sees spores (Farming is a
+    // starting technology) and never crop, and no other tribe sees spores.
+    let cymanti = tribe.tribe_type == crate::types::TribeType::Cymanti;
     match resource_type {
-        ResourceType::Fruit
-        | ResourceType::Game
-        | ResourceType::Fish
-        | ResourceType::Spores
-        | ResourceType::None => true,
+        ResourceType::Fruit | ResourceType::Game | ResourceType::Fish | ResourceType::None => true,
+        ResourceType::Spores => cymanti,
+        ResourceType::Crop if cymanti => false,
         ResourceType::Crop => {
             has(TechnologyType::Organization)
                 || has(TechnologyType::Farming)
@@ -515,24 +517,10 @@ pub fn get_city_production(state: &GameState, city: &CityState) -> i32 {
     // Clathrus and Market bonuses
     for &idx in &city._territory {
         if let Some(structure) = crate::functions::get_structure_at(state, idx) {
-            let setting =
-                crate::settings::structures::get_structure_setting(structure.structure_type);
-
             // Adjacency Bonuses
             match structure.structure_type {
-                StructureType::Clathrus => {
-                    // +X star for each adjacent Algae in friendly territory
-                    let adj = crate::functions::get_adjacent_indices(state, idx, 1);
-                    for n_idx in adj {
-                        if let Some(n_tile) = state.tiles.get(&n_idx) {
-                            if n_tile.effects.contains(&TileEffect::Algae)
-                                && n_tile.owner == city.owner
-                            {
-                                prod += setting.reward_stars;
-                            }
-                        }
-                    }
-                }
+                // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): the Clathrus pays on its own
+                // (`get_clathrus_income`).
                 StructureType::IceBank => {
                     // +2 stars for every 20 frozen tiles globally
                     let frozen_count = count_frozen_tiles(state);
@@ -557,11 +545,12 @@ pub fn get_city_production(state: &GameState, city: &CityState) -> i32 {
 /// Get total production for a list of cities: their own income plus the markets of their owner.
 pub fn get_total_production(state: &GameState, cities: &[CityState]) -> i32 {
     // Rules v123 (Polytopia-Bot plan 11, row D6): the owner's embassies pay it on their own.
-    let (markets, embassies, sanctuaries) = cities.first().map_or((0, 0, 0), |c| {
+    let (markets, embassies, sanctuaries, clathri) = cities.first().map_or((0, 0, 0, 0), |c| {
         (
             get_market_income(state, c.owner),
             get_embassy_income(state, c.owner),
             get_sanctuary_income(state, c.owner),
+            get_clathrus_income(state, c.owner),
         )
     });
     cities
@@ -571,6 +560,7 @@ pub fn get_total_production(state: &GameState, cities: &[CityState]) -> i32 {
         + markets
         + embassies
         + sanctuaries
+        + clathri
 }
 
 /// Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): every Sanctuary on a tile `owner` owns pays its level in
@@ -611,6 +601,25 @@ pub fn sanctuary_level(state: &GameState, idx: i32) -> i32 {
         })
         .count() as i32;
     count.min(SANCTUARY_MAX_LEVEL)
+}
+
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): every Clathrus on a tile `owner` owns pays its level in stars,
+/// on its own like a Market: the number of its neighbours of the same owner that hold a Fungi (polytopia-sim's
+/// `tile_work` with the rules data's `work` 1, `simple` adjacency to Fungi, at most 8). Before, a Clathrus was part of its
+/// city's income and paid a star per neighbouring Algae of the same owner.
+pub fn get_clathrus_income(state: &GameState, owner: PlayerId) -> i32 {
+    let stars = crate::settings::structures::get_structure_setting(StructureType::Clathrus).reward_stars;
+    state
+        .structures
+        .iter()
+        .filter(|(idx, structure)| {
+            structure
+                .as_ref()
+                .is_some_and(|s| s.structure_type == StructureType::Clathrus)
+                && state.tiles.get(idx).is_some_and(|t| t.owner == owner)
+        })
+        .map(|(&idx, _)| production_level(state, idx).unwrap_or(0).min(8) * stars)
+        .sum()
 }
 
 /// Rules v123 (Polytopia-Bot plan 11, row B13): every Market on a tile `owner` owns pays its level in stars, on its own:

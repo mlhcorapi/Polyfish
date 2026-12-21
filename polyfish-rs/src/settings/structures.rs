@@ -94,22 +94,21 @@ fn build_structure_setting(struct_type: StructureType) -> StructureSetting {
         //     tribe_type: Some(TribeType::Cymanti),
         //     ..Default::default()
         // },
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): Algae, Mycelium and Clathrus as polytopia-sim's rules
+        // data (v28). Algae is a discrete build: an effect and fruit, no building and no population
+        // (`actions::structure::build_algae`). Mycelium: Field, Forest or wetland, one per city. Clathrus: any terrain
+        // but wetland forest, next to an own Fungi, one per city, paying a star per own Fungi beside it. Before, Algae
+        // was a building giving 1 population, Mycelium went on water and mountains, and Clathrus went on water next to
+        // Algae.
         StructureType::Algae => StructureSetting {
             cost: Some(5),
             terrain_types: terrains![TerrainType::Water, TerrainType::Ocean],
-            reward_pop: 1,
             tribe_type: Some(TribeType::Cymanti),
             ..Default::default()
         },
         StructureType::Mycelium => StructureSetting {
             cost: Some(5),
-            terrain_types: terrains![
-                TerrainType::Field,
-                TerrainType::Forest,
-                TerrainType::Water,
-                TerrainType::Mountain,
-                TerrainType::Ocean
-            ], // Can be built on algae (which is on water)
+            terrain_types: terrains![TerrainType::Field, TerrainType::Forest, TerrainType::Wetland],
             limited_per_city: true,
             tribe_type: Some(TribeType::Cymanti),
             ..Default::default()
@@ -117,7 +116,17 @@ fn build_structure_setting(struct_type: StructureType) -> StructureSetting {
         StructureType::Clathrus => StructureSetting {
             cost: Some(5),
             reward_stars: 1,
-            terrain_types: terrains![TerrainType::Water, TerrainType::Ocean],
+            terrain_types: terrains![
+                TerrainType::Field,
+                TerrainType::Forest,
+                TerrainType::Wetland,
+                TerrainType::Water,
+                TerrainType::Ocean,
+                TerrainType::Mountain,
+                TerrainType::Ice
+            ],
+            adjacent_types: adjacent![StructureType::Fungi],
+            limited_per_city: true,
             tribe_type: Some(TribeType::Cymanti),
             ..Default::default()
         },
