@@ -11,7 +11,8 @@ use polyfish::game::Game;
 use polyfish::settings::get_unit_setting;
 use polyfish::states::{CityState, GameState, TechnologyState, TileState, TribeState, UnitState};
 use polyfish::types::{
-    AbilityType, StructureType, TechnologyType, TerrainType, TileEffect, TribeType, UnitEffect, UnitType,
+    AbilityType, StructureType, TechnologyType, TerrainType, TileEffect, TribeType, UnitEffect,
+    UnitType,
 };
 
 const SIZE: i32 = 7;
@@ -48,7 +49,12 @@ fn board() -> GameState {
         state.tiles.insert(i, tile);
     }
     for (id, tribe_type, capital, techs) in [
-        (1, TribeType::Aquarion, idx(1, 1), vec![TechnologyType::Basic, TechnologyType::AquaBase]),
+        (
+            1,
+            TribeType::Aquarion,
+            idx(1, 1),
+            vec![TechnologyType::Basic, TechnologyType::AquaBase],
+        ),
         (2, TribeType::Bardur, idx(5, 5), vec![TechnologyType::Basic]),
     ] {
         let mut tribe = TribeState::default();
@@ -69,13 +75,18 @@ fn board() -> GameState {
 /// A level 1 capital of `owner` on a Village at `at`, with the 3×3 territory around it.
 fn add_city(state: &mut GameState, owner: i32, at: i32) {
     let _ = create_structure(state, at, StructureType::Village, 1);
-    state.tribes.get_mut(&owner).unwrap().cities.push(CityState {
-        idx: at,
-        owner,
-        level: 1,
-        production: 1,
-        ..CityState::default()
-    });
+    state
+        .tribes
+        .get_mut(&owner)
+        .unwrap()
+        .cities
+        .push(CityState {
+            idx: at,
+            owner,
+            level: 1,
+            production: 1,
+            ..CityState::default()
+        });
     state.tiles.get_mut(&at).unwrap().capital_of = owner;
     let (x, y) = (at % SIZE, at / SIZE);
     let area: Vec<i32> = (-1..=1)
@@ -94,7 +105,12 @@ fn terrain(state: &mut GameState, at: i32, terrain: TerrainType) {
 }
 
 fn flood(state: &mut GameState, at: i32) {
-    state.tiles.get_mut(&at).unwrap().effects.insert(TileEffect::Flooded);
+    state
+        .tiles
+        .get_mut(&at)
+        .unwrap()
+        .effects
+        .insert(TileEffect::Flooded);
 }
 
 fn flooded(state: &GameState, at: i32) -> bool {
@@ -102,7 +118,12 @@ fn flooded(state: &GameState, at: i32) -> bool {
 }
 
 fn know(state: &mut GameState, owner: i32, t: TechnologyType) {
-    state.tribes.get_mut(&owner).unwrap().tech_vanilla.push(tech(t));
+    state
+        .tribes
+        .get_mut(&owner)
+        .unwrap()
+        .tech_vanilla
+        .push(tech(t));
 }
 
 /// A unit of `owner` at `at` with full health, its owner cached on the tile.
@@ -123,7 +144,11 @@ fn unit(state: &mut GameState, owner: i32, at: i32, kind: UnitType) -> &mut Unit
 }
 
 fn unit_at(state: &GameState, at: i32) -> Option<&UnitState> {
-    state.tribes.values().flat_map(|t| t.units.iter()).find(|u| u.coords.idx == at)
+    state
+        .tribes
+        .values()
+        .flat_map(|t| t.units.iter())
+        .find(|u| u.coords.idx == at)
 }
 
 fn game(state: GameState) -> Game {
@@ -155,7 +180,9 @@ fn ability_offered(state: &GameState, from: i32, ability: AbilityType) -> bool {
 
 /// The capture (of a village or a ruin) offered to the unit at `at`, if any.
 fn capture_at(state: &GameState, at: i32) -> Option<Action> {
-    legal(state).into_iter().find(|a| matches!(a, Action::Capture { source, .. } if *source == at))
+    legal(state)
+        .into_iter()
+        .find(|a| matches!(a, Action::Capture { source, .. } if *source == at))
 }
 
 /// Aquarion's tree replaces Fishing with Aqua Fishing (polytopia-sim's `tech_overrides`): with Basic and Aqua Base it is
@@ -192,7 +219,10 @@ fn a_crabs_step_floods_the_tile_it_reaches() {
 /// A city that Aquarion captures is flooded; one that another tribe captures is drained (polytopia-sim's capture).
 #[test]
 fn a_capture_floods_for_aquarion_and_drains_for_others() {
-    for (player, kind, floods) in [(1, UnitType::MermaidWarrior, true), (2, UnitType::Warrior, false)] {
+    for (player, kind, floods) in [
+        (1, UnitType::MermaidWarrior, true),
+        (2, UnitType::Warrior, false),
+    ] {
         let mut state = board();
         state.settings.current_player_turn_id = player;
         let _ = create_structure(&mut state, idx(3, 3), StructureType::Village, 1);
@@ -224,7 +254,9 @@ fn an_aquapults_drench_floods_an_empty_tile_in_range() {
     let mut state = board();
     unit(&mut state, 1, idx(1, 3), UnitType::Catapult);
     assert!(
-        !legal(&state).iter().any(|a| matches!(a, Action::Attack { source, .. } if *source == idx(1, 3))),
+        !legal(&state)
+            .iter()
+            .any(|a| matches!(a, Action::Attack { source, .. } if *source == idx(1, 3))),
         "a Catapult attacks no empty tile"
     );
 }
@@ -238,12 +270,26 @@ fn a_jellys_tentacles_hit_an_enemy_stepping_next_to_it() {
         terrain(&mut state, idx(2, 2), TerrainType::Water);
         unit(&mut state, 1, idx(2, 2), UnitType::Jelly);
         let _ = polyfish::actions::tentacles::update_tentacles(&mut state);
-        assert_eq!(state.tiles[&target].effects.contains(&TileEffect::Tentacle), hit, "Tentacle tile {target}");
+        assert_eq!(
+            state.tiles[&target].effects.contains(&TileEffect::Tentacle),
+            hit,
+            "Tentacle tile {target}"
+        );
         state.settings.current_player_turn_id = 2;
         unit(&mut state, 2, idx(4, 3), UnitType::Warrior);
-        let g = play(state, Action::Step { source: idx(4, 3), target });
+        let g = play(
+            state,
+            Action::Step {
+                source: idx(4, 3),
+                target,
+            },
+        );
         let warrior = unit_at(&g.state, target).expect("the Warrior");
-        assert_eq!(warrior.health < get_unit_setting(UnitType::Warrior).health, hit, "step to {target}");
+        assert_eq!(
+            warrior.health < get_unit_setting(UnitType::Warrior).health,
+            hit,
+            "step to {target}"
+        );
     }
 }
 
@@ -268,12 +314,18 @@ fn an_unmoved_unit_of_another_tribe_clears_a_flood() {
 
     let mut moved = state;
     moved.tribes.get_mut(&2).unwrap().units[0].moved = true;
-    assert!(!ability_offered(&moved, idx(3, 3), AbilityType::Drain), "after a move");
+    assert!(
+        !ability_offered(&moved, idx(3, 3), AbilityType::Drain),
+        "after a move"
+    );
 
     let mut aquarion = board();
     flood(&mut aquarion, idx(3, 3));
     unit(&mut aquarion, 1, idx(3, 3), UnitType::MermaidWarrior);
-    assert!(!ability_offered(&aquarion, idx(3, 3), AbilityType::Drain), "Aquarion");
+    assert!(
+        !ability_offered(&aquarion, idx(3, 3), AbilityType::Drain),
+        "Aquarion"
+    );
 }
 
 /// An Amphibious unit of a tribe that knows Waterways gets a Bubble when it steps onto a flooded tile (polytopia-sim's
@@ -295,7 +347,11 @@ fn waterways_gives_a_bubble_on_a_flooded_tile() {
             },
         );
         let mermaid = unit_at(&g.state, idx(2, 3)).expect("the Mermaid Warrior");
-        assert_eq!(mermaid.effects.contains(&UnitEffect::Bubble), waterways, "Waterways {waterways}");
+        assert_eq!(
+            mermaid.effects.contains(&UnitEffect::Bubble),
+            waterways,
+            "Waterways {waterways}"
+        );
     }
 }
 
@@ -304,7 +360,10 @@ fn waterways_gives_a_bubble_on_a_flooded_tile() {
 /// water. The control is Bardur examining the same ruin, which founds no city.
 #[test]
 fn aquarion_founds_a_lost_city_on_an_ocean_ruin() {
-    for (player, kind, founds) in [(1, UnitType::MermaidWarrior, true), (2, UnitType::Warrior, false)] {
+    for (player, kind, founds) in [
+        (1, UnitType::MermaidWarrior, true),
+        (2, UnitType::Warrior, false),
+    ] {
         let mut state = board();
         state.settings.current_player_turn_id = player;
         for x in 3..SIZE {
@@ -317,15 +376,27 @@ fn aquarion_founds_a_lost_city_on_an_ocean_ruin() {
         unit(&mut state, player, ruin, kind);
         let capture = capture_at(&state, ruin).expect("the ruin");
         let g = play(state, capture);
-        let cities: Vec<i32> = g.state.tribes[&player].cities.iter().map(|c| c.idx).collect();
+        let cities: Vec<i32> = g.state.tribes[&player]
+            .cities
+            .iter()
+            .map(|c| c.idx)
+            .collect();
         assert_eq!(cities.contains(&ruin), founds, "player {player}");
         if founds {
             assert_eq!(g.state.tiles[&ruin].terrain_type, TerrainType::Field);
             assert!(flooded(&g.state, ruin));
             for n in [idx(4, 2), idx(6, 2), idx(5, 1), idx(5, 3)] {
-                assert_eq!(g.state.tiles[&n].terrain_type, TerrainType::Water, "beside the city: {n}");
+                assert_eq!(
+                    g.state.tiles[&n].terrain_type,
+                    TerrainType::Water,
+                    "beside the city: {n}"
+                );
             }
-            assert_eq!(g.state.tiles[&idx(4, 1)].terrain_type, TerrainType::Ocean, "a diagonal stays ocean");
+            assert_eq!(
+                g.state.tiles[&idx(4, 1)].terrain_type,
+                TerrainType::Ocean,
+                "a diagonal stays ocean"
+            );
         }
     }
 }
@@ -347,7 +418,11 @@ fn the_converter_task_unlocks_the_altar_of_peace() {
                 _ => None,
             })
             .collect();
-        assert_eq!(builds.contains(&StructureType::AltarOfPeace), unlocked, "{conversions} conversions");
+        assert_eq!(
+            builds.contains(&StructureType::AltarOfPeace),
+            unlocked,
+            "{conversions} conversions"
+        );
         assert!(!builds.contains(&StructureType::ChurchOfConverts));
     }
 }

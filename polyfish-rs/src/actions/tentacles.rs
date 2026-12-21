@@ -96,9 +96,17 @@ fn area_order(size: i32, idx: i32) -> Vec<i32> {
 
 /// The tentacle hit on `owner`'s unit `slot`, which has just reached `to` (polytopia-sim's `tentacle_hit`): none unless
 /// `to` is a Tentacle tile with an enemy tentacle unit next to it.
-pub fn tentacle_hit(state: &GameState, owner: PlayerId, slot: usize, to: i32) -> Option<TentacleHit> {
+pub fn tentacle_hit(
+    state: &GameState,
+    owner: PlayerId,
+    slot: usize,
+    to: i32,
+) -> Option<TentacleHit> {
     if state.settings.version <= VERSION_TENTACLE_HIT
-        || !state.tiles.get(&to).is_some_and(|t| t.effects.contains(&TileEffect::Tentacle))
+        || !state
+            .tiles
+            .get(&to)
+            .is_some_and(|t| t.effects.contains(&TileEffect::Tentacle))
     {
         return None;
     }
@@ -130,7 +138,11 @@ pub fn tentacle_hit(state: &GameState, owner: PlayerId, slot: usize, to: i32) ->
         crate::functions::get_unit_max_health(victim),
         crate::functions::get_defense_bonus(state, victim),
     );
-    Some(TentacleHit { owner: hitter.owner, from, damage: combat.attack_damage })
+    Some(TentacleHit {
+        owner: hitter.owner,
+        from,
+        damage: combat.attack_damage,
+    })
 }
 
 /// Land a tentacle hit on whatever stands on `to` (polytopia-sim's `land_tentacle_hit` and `perform_attack`). Returns
@@ -142,20 +154,38 @@ pub fn land_tentacle_hit(state: &mut GameState, to: i32, hit: TentacleHit) -> (U
     let mut undos = Vec::new();
     let hitter = crate::actions::flood::unit_slot(state, hit.from);
     if let Some((h_owner, h_slot)) = hitter {
-        undos.push(crate::actions::try_remove_effect(state, h_owner, h_slot, UnitEffect::Boosted));
+        undos.push(crate::actions::try_remove_effect(
+            state,
+            h_owner,
+            h_slot,
+            UnitEffect::Boosted,
+        ));
     }
     for effect in [UnitEffect::Boosted, UnitEffect::Swift, UnitEffect::Bubble] {
-        undos.push(crate::actions::try_remove_effect(state, victim_owner, victim_slot, effect));
+        undos.push(crate::actions::try_remove_effect(
+            state,
+            victim_owner,
+            victim_slot,
+            effect,
+        ));
     }
     let health = state.tribes[&victim_owner].units[victim_slot].health;
     let dealt = hit.damage.max(0.0).min(health);
     let dead = health - dealt <= 0.0;
     if dealt > 0.0 {
-        if let Some(u) = state.tribes.get_mut(&victim_owner).and_then(|t| t.units.get_mut(victim_slot)) {
+        if let Some(u) = state
+            .tribes
+            .get_mut(&victim_owner)
+            .and_then(|t| t.units.get_mut(victim_slot))
+        {
             u.health -= dealt;
         }
         undos.push(Box::new(move |s: &mut GameState| {
-            if let Some(u) = s.tribes.get_mut(&victim_owner).and_then(|t| t.units.get_mut(victim_slot)) {
+            if let Some(u) = s
+                .tribes
+                .get_mut(&victim_owner)
+                .and_then(|t| t.units.get_mut(victim_slot))
+            {
                 u.health += dealt;
             }
         }));
@@ -163,11 +193,25 @@ pub fn land_tentacle_hit(state: &mut GameState, to: i32, hit: TentacleHit) -> (U
     if dead {
         // The kill goes to the hitter's owner (no experience: a unit with Tentacles is Static).
         let killer = hitter.map(|(o, _)| o);
-        undos.push(crate::actions::units::remove_unit(state, victim_owner, victim_slot, killer, None));
+        undos.push(crate::actions::units::remove_unit(
+            state,
+            victim_owner,
+            victim_slot,
+            killer,
+            None,
+        ));
     } else if let Some((h_owner, h_slot)) = hitter
-        && crate::settings::units::has_skill(state.tribes[&h_owner].units[h_slot].unit_type, SkillType::Poison)
+        && crate::settings::units::has_skill(
+            state.tribes[&h_owner].units[h_slot].unit_type,
+            SkillType::Poison,
+        )
     {
-        undos.push(crate::actions::try_add_effect(state, victim_owner, victim_slot, UnitEffect::Poison));
+        undos.push(crate::actions::try_add_effect(
+            state,
+            victim_owner,
+            victim_slot,
+            UnitEffect::Poison,
+        ));
     }
     (chain_undos(undos), dead)
 }

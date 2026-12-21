@@ -34,7 +34,10 @@ pub fn floodable(state: &GameState, idx: i32) -> bool {
 
 /// Whether `player`'s tribe has the Flooded tribe ability (Aquarion): a city it captures floods.
 pub fn has_flooded_ability(state: &GameState, player: PlayerId) -> bool {
-    state.tribes.get(&player).is_some_and(|t| t.tribe_type == TribeType::Aquarion)
+    state
+        .tribes
+        .get(&player)
+        .is_some_and(|t| t.tribe_type == TribeType::Aquarion)
 }
 
 fn tile_effects_undo(state: &GameState, idx: i32) -> UndoCallback {
@@ -81,7 +84,9 @@ pub fn flood_tile_action(state: &mut GameState, player: PlayerId, idx: i32) -> U
         return noop_undo();
     }
     let mut undos = vec![flood_tile(state, idx)];
-    undos.push(crate::actions::connection::update_capital_connections(state, player));
+    undos.push(crate::actions::connection::update_capital_connections(
+        state, player,
+    ));
     if let Some((owner, slot)) = unit_slot(state, idx) {
         undos.push(bubble_step(state, owner, slot));
     }
@@ -92,7 +97,12 @@ pub fn flood_tile_action(state: &mut GameState, player: PlayerId, idx: i32) -> U
 pub fn unit_slot(state: &GameState, idx: i32) -> Option<(PlayerId, usize)> {
     let unit = crate::functions::get_unit_at(state, idx)?;
     let owner = unit.owner;
-    let slot = state.tribes.get(&owner)?.units.iter().position(|u| u.coords.idx == idx)?;
+    let slot = state
+        .tribes
+        .get(&owner)?
+        .units
+        .iter()
+        .position(|u| u.coords.idx == idx)?;
     Some((owner, slot))
 }
 
@@ -106,7 +116,10 @@ pub fn bubble_step_due(state: &GameState, owner: PlayerId, slot: usize) -> bool 
         return false;
     };
     crate::settings::technology::has_technology(&tribe.tech_vanilla, TechnologyType::Waterways)
-        && state.tiles.get(&unit.coords.idx).is_some_and(|t| t.is_flooded())
+        && state
+            .tiles
+            .get(&unit.coords.idx)
+            .is_some_and(|t| t.is_flooded())
         && crate::functions::has_skill(unit, SkillType::Amphibious)
         && !unit.effects.contains(&UnitEffect::Bubble)
 }
@@ -122,7 +135,11 @@ pub fn bubble_step(state: &mut GameState, owner: PlayerId, slot: usize) -> UndoC
 
 /// The last bubble rule of a move (polytopia-sim's `drop_bubble_on_dry_land`): an Amphibious unit with Bubble that ends
 /// on land that is neither flooded nor under Algae loses it.
-pub fn drop_bubble_on_dry_land(state: &mut GameState, owner: PlayerId, slot: usize) -> UndoCallback {
+pub fn drop_bubble_on_dry_land(
+    state: &mut GameState,
+    owner: PlayerId,
+    slot: usize,
+) -> UndoCallback {
     let Some(unit) = state.tribes.get(&owner).and_then(|t| t.units.get(slot)) else {
         return noop_undo();
     };

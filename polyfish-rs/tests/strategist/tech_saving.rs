@@ -138,8 +138,10 @@ fn unreachable_target_does_not_freeze_spending_and_backward_research_works() {
         MatchConfig::new(Opponent::Human, 2),
     );
     g.state.tribes.get_mut(&1).unwrap().stars = 10;
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): Aquarion's Waterways now leads to Trade, as polytopia-sim's
+    // rules data v28 has it, so the unreachable target is Polaris's Frostwork, which no other tribe's tree holds.
     assert_eq!(
-        directed_turn(&mut g.clone(), &mut agent, Some(&save_for(Trade))),
+        directed_turn(&mut g.clone(), &mut agent, Some(&save_for(Frostwork))),
         directed_turn(&mut g, &mut agent, None)
     );
 
