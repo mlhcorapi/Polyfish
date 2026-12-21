@@ -1,6 +1,9 @@
 // Modified in the mlhcorapi/Polyfish fork, 2026-12-16: generate_legal_moves bumps a counter under the `op-counters` feature.
 // Modified 2026-12-17 (Polytopia-Bot plan amendment 14): the counter is a span, timed as self-time when profiling.
 // Modified 2026-12-20 (Polytopia-Bot plan 13, amendment 2): each family of the list is timed when profiling (S3's profile).
+// Modified 2026-12-21 (Polytopia-Bot plan 13, S3): the reachable-tile and path searches ask each tile's pure checks once
+// per search (`TileAnswers`); the reachable tiles are kept in a dense array. The searches before are kept for tests as
+// `compute_reachable_tiles_reference` and `compute_shortest_path_reference`.
 //! Move generation and move types
 //!
 //! This module contains the Move trait and all move type implementations.
@@ -504,7 +507,7 @@ fn step_targets<'a>(
     };
     let owner = unit.owner;
     let infiltrate = has_skill(unit.unit_type, SkillType::Infiltrate);
-    reachable.into_keys().filter(move |&index| {
+    reachable.into_iter().map(|(index, _)| index).filter(move |&index| {
         // Rules v123 (Polytopia-Bot plan 11, row U15): a tile held by a unit hidden from the mover is a destination
         // (the move reveals it); row M4: see `may_finish_on`.
         index != source
@@ -570,6 +573,17 @@ fn bridge_blocks(state: &GameState, unit: &UnitState, from: i32, to: i32) -> boo
 /// road (T3's `kernels::forest_step`); a road on the forest tile alone is no longer enough. Creep and Fly units are
 /// exempt, and boats never use roads.
 fn forest_ends_move(state: &GameState, unit: &UnitState, from: i32, to: i32) -> bool {
+    forest_ends_move_with(state, unit, from, to, &mut |i| is_roadpath_and_usable(state, unit, i))
+}
+
+/// `forest_ends_move`, with `is_roadpath_and_usable` asked through `road` (Polytopia-Bot plan 13, S3).
+fn forest_ends_move_with(
+    state: &GameState,
+    unit: &UnitState,
+    from: i32,
+    to: i32,
+    road: &mut impl FnMut(i32) -> bool,
+) -> bool {
     let settings = get_unit_setting(unit.unit_type);
     if settings.skills.contains(&SkillType::Creep) || settings.skills.contains(&SkillType::Fly) {
         return false;
@@ -577,26 +591,155 @@ fn forest_ends_move(state: &GameState, unit: &UnitState, from: i32, to: i32) -> 
     if state.tiles.get(&to).is_none_or(|t| t.terrain_type != TerrainType::Forest) {
         return false;
     }
-    !road_edge(state, unit, from, to)
+    !road_edge_with(state, unit, from, to, road)
 }
 
 /// Both ends of the step are usable roads and the unit may use roads (not a Creep, Fly or Float unit, not onto ice).
-fn road_edge(state: &GameState, unit: &UnitState, from: i32, to: i32) -> bool {
+/// Polytopia-Bot plan 13, S3: was `road_edge`; `is_roadpath_and_usable` is now asked through `road`.
+fn road_edge_with(
+    state: &GameState,
+    unit: &UnitState,
+    from: i32,
+    to: i32,
+    road: &mut impl FnMut(i32) -> bool,
+) -> bool {
     let settings = get_unit_setting(unit.unit_type);
     !settings.skills.contains(&SkillType::Creep)
         && !settings.skills.contains(&SkillType::Fly)
         && !settings.skills.contains(&SkillType::Float)
         && !state.tiles.get(&to).is_some_and(|t| t.is_frozen())
-        && is_roadpath_and_usable(state, unit, from)
-        && is_roadpath_and_usable(state, unit, to)
+        && road(from)
+        && road(to)
 }
 
-/// Reachable tiles keyed by index. A `BTreeMap` rather than a `HashMap`
+/// Polytopia-Bot plan 13, S3: one search's answers to a pure per-tile check (0 not asked yet, 1 no, 2 yes), each made
+/// the first time the search asks for that tile. Nothing changes the state during a search, so a kept answer is the
+/// check's own. A tile outside the array is asked every time.
+struct TileAnswers(Vec<u8>);
+
+impl TileAnswers {
+    fn new(n: usize) -> Self {
+        Self(vec![0; n])
+    }
+
+    #[inline]
+    fn get(&mut self, idx: i32, check: impl FnOnce() -> bool) -> bool {
+        let Some(slot) = usize::try_from(idx).ok().and_then(|i| self.0.get_mut(i)) else {
+            return check();
+        };
+        match *slot {
+            1 => false,
+            2 => true,
+            _ => {
+                let answer = check();
+                *slot = if answer { 2 } else { 1 };
+                answer
+            }
+        }
+    }
+}
+
+/// Reachable tiles and their costs, in increasing tile order (as a `BTreeMap` iterates them: `generate_step_moves`
+/// emits moves in this order, and hash order would permute the list run to run, audit T3).
+///
+/// Polytopia-Bot plan 13, S3: the same search as `compute_reachable_tiles_reference`, step for step, with the costs
+/// in a dense array instead of a `BTreeMap`, and each tile's `is_steppable`, `is_terminal` and
+/// `is_roadpath_and_usable` asked once per search ([`TileAnswers`]).
+fn compute_reachable_tiles(
+    state: &GameState,
+    unit: &UnitState,
+    occupied: &OccupiedTiles,
+) -> Vec<(i32, f32)> {
+    let size = state.settings.size;
+    let n = (size * size).max(0) as usize;
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): a unit with a tail moves as far as any other
+    // (polytopia-sim's `move_destinations`); Polyfish capped it at one tile.
+    let effective_movement = crate::functions::get_unit_movement(state, unit) as f32;
+    let source = unit.coords.idx;
+    let mut reachable: Vec<Option<f32>> = vec![None; n];
+    let mut steppable = TileAnswers::new(n);
+    let mut terminal = TileAnswers::new(n);
+    let mut roads = TileAnswers::new(n);
+    let mut open_list = std::collections::BinaryHeap::new();
+
+    open_list.push(ReachableNode {
+        index: source,
+        cost: 0.0,
+        terminal: false,
+    });
+    reachable[source as usize] = Some(0.0);
+
+    while let Some(current) = open_list.pop() {
+        // If current path already exists and is better, skip
+        if let Some(best_cost) = reachable[current.index as usize] {
+            if current.cost > best_cost {
+                continue;
+            }
+        }
+
+        if current.terminal {
+            continue;
+        }
+
+        // The "Round Up" rule allows moving INTO a tile as long as we had > 0 movement remaining.
+        if current.cost >= effective_movement {
+            continue;
+        }
+
+        for n_idx in adjacent_indices(size, current.index, 1) {
+            if n_idx == source {
+                continue;
+            }
+
+            if !steppable.get(n_idx, || is_steppable(state, unit, n_idx, false, Some(occupied)))
+                || bridge_blocks(state, unit, current.index, n_idx)
+            {
+                continue;
+            }
+
+            let mut road = |i: i32| roads.get(i, || is_roadpath_and_usable(state, unit, i));
+            let move_cost = compute_movement_cost_with(state, unit, current.index, n_idx, &mut road);
+            if move_cost < 0.0 {
+                continue;
+            }
+
+            let mut new_cost = current.cost + move_cost;
+            if forest_ends_move_with(state, unit, current.index, n_idx, &mut road) {
+                new_cost = new_cost.max(effective_movement);
+            }
+
+            let existing_cost = reachable[n_idx as usize];
+            if existing_cost.is_none() || new_cost < existing_cost.unwrap() {
+                reachable[n_idx as usize] = Some(new_cost);
+                // Keep endpoints in the result without queuing tiles from
+                // which the unit cannot start another step.
+                if new_cost < effective_movement
+                    && !terminal.get(n_idx, || is_terminal(state, unit, n_idx, Some(occupied)))
+                {
+                    open_list.push(ReachableNode {
+                        index: n_idx,
+                        cost: new_cost,
+                        terminal: false,
+                    });
+                }
+            }
+        }
+    }
+
+    reachable
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, cost)| cost.map(|c| (i as i32, c)))
+        .collect()
+}
+
+/// Polytopia-Bot plan 13, S3: the search before S3, kept as the oracle of `memo_tests`. Reachable tiles keyed by index. A `BTreeMap` rather than a `HashMap`
 /// because `generate_step_moves` iterates it to emit moves: hash order varies
 /// between map instances, so the legal-move list came out permuted run to run
 /// and no search could be replayed (audit T3). Ordering is also not a cost
 /// here — the graph is <=121 nodes and this drops a SipHash per probe.
-fn compute_reachable_tiles(
+#[cfg(test)]
+fn compute_reachable_tiles_reference(
     state: &GameState,
     unit: &UnitState,
     occupied: &OccupiedTiles,
@@ -687,7 +830,116 @@ fn compute_reachable_tiles(
 /// unit's movement × 10, at most 1000 pops, neighbours with the x offset outer and the y offset inner. Returns the
 /// path without the source. If it finds nothing, Polyfish's own search is the fallback (T3 falls back to its
 /// reference Dijkstra).
+///
+/// Polytopia-Bot plan 13, S3: each tile's `is_steppable`, zone of control and `is_roadpath_and_usable` are asked once
+/// per search ([`TileAnswers`]); the search is otherwise `compute_shortest_path_reference`'s, step for step.
 pub fn compute_shortest_path(
+    state: &GameState,
+    unit: &UnitState,
+    target_idx: i32,
+) -> Option<Vec<i32>> {
+    let source = unit.coords.idx;
+    if source == target_idx {
+        return Some(Vec::new());
+    }
+    let size = state.settings.size;
+    let n = (size * size) as usize;
+    let max_cost = crate::functions::get_unit_movement(state, unit) * 10;
+    let settings = get_unit_setting(unit.unit_type);
+    let aquatic = settings.skills.contains(&SkillType::Float);
+    let fly = settings.skills.contains(&SkillType::Fly);
+    let mut steppable = TileAnswers::new(n);
+    let mut zocs = TileAnswers::new(n);
+    let mut roads = TileAnswers::new(n);
+    let (tx, ty) = (target_idx % size, target_idx / size);
+    let dist = |i: i32| {
+        let (dx, dy) = (tx - i % size, ty - i / size);
+        ((dy * dy + dx * dx) as f32).sqrt()
+    };
+    let mut cost_so_far = vec![0i32; n];
+    let mut came_from = vec![-1i32; n];
+    // Sorted open list: pop the lowest priority; equal priorities in insertion order.
+    let mut open: std::collections::VecDeque<(f32, i32)> = std::collections::VecDeque::new();
+    let push = |open: &mut std::collections::VecDeque<(f32, i32)>, prio: f32, i: i32| {
+        let at = open.partition_point(|&(p, _)| p <= prio);
+        open.insert(at, (prio, i));
+    };
+    let (sx, sy) = (source % size, source / size);
+    push(&mut open, ((tx - sx).abs() + (ty - sy).abs()) as f32, source);
+    let mut found = false;
+    for _ in 0..1000 {
+        let Some((_, at)) = open.pop_front() else { break };
+        if at == target_idx {
+            found = true;
+            break;
+        }
+        let here = cost_so_far[at as usize];
+        if here < max_cost {
+            let (ax, ay) = (at % size, at / size);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    let (x, y) = (ax + dx, ay + dy);
+                    if (dx == 0 && dy == 0) || x < 0 || y < 0 || x >= size || y >= size {
+                        continue;
+                    }
+                    let dest = y * size + x;
+                    let accessible = dest == source
+                        || (steppable.get(dest, || is_steppable(state, unit, dest, false, None))
+                            && !bridge_blocks(state, unit, at, dest));
+                    if !accessible {
+                        continue;
+                    }
+                    let next = path_step_cost_with(
+                        state,
+                        unit,
+                        aquatic,
+                        fly,
+                        at,
+                        dest,
+                        &mut |i| zocs.get(i, || is_adjacent_to_enemy(state, i, unit.owner, None)),
+                        &mut |i| roads.get(i, || is_roadpath_and_usable(state, unit, i)),
+                    ) + here;
+                    let old = cost_so_far[dest as usize];
+                    if old < 1 || next < old {
+                        cost_so_far[dest as usize] = next;
+                        came_from[dest as usize] = at;
+                        push(&mut open, dist(dest) + next as f32, dest);
+                    }
+                }
+            }
+        }
+        if open.is_empty() {
+            break;
+        }
+    }
+    if found {
+        let mut path = Vec::new();
+        let mut at = target_idx;
+        for _ in 0..=n {
+            if at == source {
+                path.reverse();
+                return Some(path);
+            }
+            path.push(at);
+            match came_from[at as usize] {
+                -1 => break,
+                c => at = c,
+            }
+        }
+    }
+    compute_shortest_path_dijkstra(state, unit, target_idx)
+}
+
+/// Polytopia-Bot plan 13, S3: the search before S3, kept as the oracle of `memo_tests`. The path a commanded move takes, which decides the tiles it explores. Rules v123 (Polytopia-Bot plan 11, row V8):
+/// the game's own path search as T3 has it (`pathfinding::search`): A* over a sorted open list (equal priorities
+/// first in, first out), priority = straight-line distance to the target + the cost so far (the start: the Manhattan
+/// distance), costs in tenths of a move (10 a step, 5 road to road, 1000 for a step that ends the move), no closed set
+/// (a tile is queued again whenever its cost improves, or when it has none yet), expansion while the cost is below the
+/// unit's movement × 10, at most 1000 pops, neighbours with the x offset outer and the y offset inner. Returns the
+/// path without the source. If it finds nothing, Polyfish's own search is the fallback (T3 falls back to its
+/// reference Dijkstra).
+#[cfg(test)]
+pub(crate) fn compute_shortest_path_reference(
     state: &GameState,
     unit: &UnitState,
     target_idx: i32,
@@ -777,7 +1029,33 @@ pub fn compute_shortest_path(
 /// ignores it), onto land for a boat, onto a mountain or forest (unless road to road), or onto Algae for a land unit;
 /// 5 road to road; else 10. Fly: 10; Creep: 10 on water and on land that is not a mountain; Skate: 10 on ice, else
 /// 1000; a Polarism owner's unit: 9 onto ice.
+#[cfg(test)]
 fn path_step_cost(state: &GameState, unit: &UnitState, aquatic: bool, fly: bool, from: i32, to: i32) -> i32 {
+    path_step_cost_with(
+        state,
+        unit,
+        aquatic,
+        fly,
+        from,
+        to,
+        &mut |i| is_adjacent_to_enemy(state, i, unit.owner, None),
+        &mut |i| is_roadpath_and_usable(state, unit, i),
+    )
+}
+
+/// `path_step_cost`, with the zone-of-control check and `is_roadpath_and_usable` asked through `zoc` and `road`
+/// (Polytopia-Bot plan 13, S3).
+#[allow(clippy::too_many_arguments)]
+fn path_step_cost_with(
+    state: &GameState,
+    unit: &UnitState,
+    aquatic: bool,
+    fly: bool,
+    from: i32,
+    to: i32,
+    zoc: &mut impl FnMut(i32) -> bool,
+    road: &mut impl FnMut(i32) -> bool,
+) -> i32 {
     let settings = get_unit_setting(unit.unit_type);
     let Some(tile) = state.tiles.get(&to) else {
         return 1000;
@@ -800,7 +1078,7 @@ fn path_step_cost(state: &GameState, unit: &UnitState, aquatic: bool, fly: bool,
     let ignores_zoc = settings.skills.contains(&SkillType::Infiltrate)
         || settings.skills.contains(&SkillType::Sneak)
         || unit.effects.contains(&UnitEffect::Invisible);
-    if !ignores_zoc && is_adjacent_to_enemy(state, to, unit.owner, None) {
+    if !ignores_zoc && zoc(to) {
         return 1000;
     }
     if fly {
@@ -829,7 +1107,7 @@ fn path_step_cost(state: &GameState, unit: &UnitState, aquatic: bool, fly: bool,
             return 10;
         }
     }
-    if road_edge(state, unit, from, to) {
+    if road_edge_with(state, unit, from, to, road) {
         return 5;
     }
     if matches!(tile.terrain_type, TerrainType::Mountain | TerrainType::Forest)
@@ -933,6 +1211,17 @@ fn compute_shortest_path_dijkstra(
 }
 
 fn compute_movement_cost(state: &GameState, unit: &UnitState, from_idx: i32, to_idx: i32) -> f32 {
+    compute_movement_cost_with(state, unit, from_idx, to_idx, &mut |i| is_roadpath_and_usable(state, unit, i))
+}
+
+/// `compute_movement_cost`, with `is_roadpath_and_usable` asked through `road` (Polytopia-Bot plan 13, S3).
+fn compute_movement_cost_with(
+    state: &GameState,
+    unit: &UnitState,
+    from_idx: i32,
+    to_idx: i32,
+    road: &mut impl FnMut(i32) -> bool,
+) -> f32 {
     let cost: f32 = 1.0;
 
     let settings = get_unit_setting(unit.unit_type);
@@ -959,7 +1248,7 @@ fn compute_movement_cost(state: &GameState, unit: &UnitState, from_idx: i32, to_
     }
 
     // Road bonus. Rules v123 (Polytopia-Bot plan 11, row M1): never for a boat, and never onto ice (T3).
-    if road_edge(state, unit, from_idx, to_idx) {
+    if road_edge_with(state, unit, from_idx, to_idx, road) {
         return 0.5;
     }
 
@@ -1409,3 +1698,129 @@ fn is_navigationable_terrain(
 
 #[cfg(test)]
 mod execute_tests;
+
+/// Polytopia-Bot plan 13, S3: the searches with each tile's checks asked once give the searches' own answers.
+#[cfg(test)]
+mod memo_tests {
+    use super::*;
+    use crate::research::{self, MatchConfig, Opponent};
+    use crate::types::{MapSize, MapType, TribeType};
+    use crate::Action;
+
+    /// Before every action of random games, for every unit on the board: the reachable tiles and their costs (bit for
+    /// bit), and the path to each of a sample of targets, reachable or not, are the reference searches' answers.
+    #[test]
+    fn memoized_searches_answer_as_the_reference() {
+        let maps = [
+            MapType::Drylands,
+            MapType::Lakes,
+            MapType::Continents,
+            MapType::Archipelago,
+            MapType::WaterWorld,
+            MapType::Pangea,
+        ];
+        let tribes = [
+            TribeType::Imperius,
+            TribeType::Bardur,
+            TribeType::Oumaji,
+            TribeType::Kickoo,
+            TribeType::Hoodrick,
+            TribeType::Luxidoor,
+            TribeType::Vengir,
+            TribeType::Zebasi,
+            TribeType::AiMo,
+            TribeType::Quetzali,
+            TribeType::Yadakk,
+            TribeType::XinXi,
+            TribeType::Aquarion,
+            TribeType::Elyrion,
+            TribeType::Polaris,
+            TribeType::Cymanti,
+        ];
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move || {
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+        // Roads, techs, steps and attacks are drawn more often, so that roads, zones of control and terrain unlocks
+        // come up in the searches.
+        let weight = |a: &Action| match a {
+            Action::Build { structure: StructureType::Road, .. } => 12,
+            Action::Research { .. } | Action::Attack { .. } => 4,
+            Action::Step { .. } | Action::Summon { .. } => 3,
+            _ => 1,
+        };
+        let (mut units, mut reached, mut paths, mut found, mut roads) = (0usize, 0usize, 0usize, 0usize, 0usize);
+        for g in 0..16usize {
+            let size = if g % 2 == 0 { MapSize::Tiny } else { MapSize::Small };
+            let mut game = research::new_match_on(
+                size,
+                maps[g % maps.len()],
+                [tribes[g % tribes.len()], tribes[(g + 5) % tribes.len()]],
+                960_001 + g as i64,
+                MatchConfig::new(Opponent::Human, 2),
+            );
+            for _ply in 0..160 {
+                if game.is_game_over() {
+                    break;
+                }
+                let state = &game.state;
+                let n = state.settings.size * state.settings.size;
+                let occupied = OccupiedTiles::new(state);
+                for unit in state.tribes.values().flat_map(|tribe| &tribe.units) {
+                    units += 1;
+                    let new = compute_reachable_tiles(state, unit, &occupied);
+                    let old: Vec<(i32, f32)> =
+                        compute_reachable_tiles_reference(state, unit, &occupied).into_iter().collect();
+                    assert_eq!(new.len(), old.len(), "game {g}: reachable tiles of the unit at {}", unit.coords.idx);
+                    for (a, b) in new.iter().zip(&old) {
+                        assert!(a.0 == b.0 && a.1.to_bits() == b.1.to_bits(), "game {g}: {a:?} against {b:?}");
+                    }
+                    reached += new.len();
+                    roads += (0..n).filter(|&i| is_roadpath_and_usable(state, unit, i)).count();
+                    if unit.owner != state.settings.current_player_turn_id {
+                        continue;
+                    }
+                    let mut targets: Vec<i32> = new.iter().map(|&(i, _)| i).collect();
+                    while targets.len() > 6 {
+                        targets.swap_remove((next() as usize) % targets.len());
+                    }
+                    targets.push((next() % n as u64) as i32);
+                    targets.push((next() % n as u64) as i32);
+                    for target in targets {
+                        let new = compute_shortest_path(state, unit, target);
+                        let old = compute_shortest_path_reference(state, unit, target);
+                        assert_eq!(new, old, "game {g}: path of the unit at {} to {target}", unit.coords.idx);
+                        paths += 1;
+                        found += usize::from(new.is_some());
+                    }
+                }
+                let actions: Vec<Action> = game
+                    .legal_actions()
+                    .into_iter()
+                    .filter(|a| *a != Action::Resign)
+                    .collect();
+                let total: u64 = actions.iter().map(|a| weight(a) as u64).sum();
+                let mut pick = next() % total;
+                let mut chosen = actions.len() - 1;
+                for (i, a) in actions.iter().enumerate() {
+                    let w = weight(a) as u64;
+                    if pick < w {
+                        chosen = i;
+                        break;
+                    }
+                    pick -= w;
+                }
+                let action = actions[chosen].clone();
+                let _ = game.play(&action).expect("a legal action");
+            }
+        }
+        eprintln!(
+            "memo_tests: {units} unit searches, {reached} reachable tiles, {paths} paths ({found} found), \
+             {roads} usable road tiles seen"
+        );
+        assert!(units > 1000 && paths > 1000 && roads > 100);
+    }
+}
