@@ -853,6 +853,7 @@ pub fn compute_shortest_path(
     let settings = get_unit_setting(unit.unit_type);
     let aquatic = settings.skills.contains(&SkillType::Float);
     let fly = settings.skills.contains(&SkillType::Fly);
+    let rules = StepRules::of(state, unit, aquatic, fly);
     // One allocation for the kept answers and the zone-of-control sources, one for the costs and the links.
     let mut flags = vec![0u8; 4 * n];
     let (steppable, rest) = flags.split_at_mut(n);
@@ -864,9 +865,7 @@ pub fn compute_shortest_path(
     // The tiles units stand on, read once: a tile no unit stands on holds no unit for `is_steppable` and no enemy for
     // the zone of control, so the checks answer as with `None`.
     let occupied = OccupiedTiles::new(state);
-    zoc_sources(state, unit.owner, sources);
-    let sources = &*sources;
-    let zoc_at = |i: i32| zoc_from_sources(size, sources, i);
+    let mut zone = ZoneOfControl { state, owner: unit.owner, occupied: &occupied, sources };
     let (tx, ty) = (target_idx % size, target_idx / size);
     let dist = |i: i32| {
         let (dx, dy) = (tx - i % size, ty - i / size);
@@ -911,11 +910,10 @@ pub fn compute_shortest_path(
                     let next = path_step_cost_with(
                         state,
                         unit,
-                        aquatic,
-                        fly,
+                        &rules,
                         at,
                         dest,
-                        &mut |i| zocs.get(i, || zoc_at(i)),
+                        &mut |i| zocs.get(i, || zone.at(i)),
                         &mut |i| roads.get(i, || is_roadpath_and_usable(state, unit, i)),
                     ) + here;
                     let old = cost_so_far[dest as usize];
@@ -1078,31 +1076,6 @@ pub(crate) fn compute_shortest_path_reference(
 /// 1000; a Polarism owner's unit: 9 onto ice.
 #[cfg(test)]
 fn path_step_cost(state: &GameState, unit: &UnitState, aquatic: bool, fly: bool, from: i32, to: i32) -> i32 {
-    path_step_cost_with(
-        state,
-        unit,
-        aquatic,
-        fly,
-        from,
-        to,
-        &mut |i| is_adjacent_to_enemy(state, i, unit.owner, None),
-        &mut |i| is_roadpath_and_usable(state, unit, i),
-    )
-}
-
-/// `path_step_cost`, with the zone-of-control check and `is_roadpath_and_usable` asked through `zoc` and `road`
-/// (Polytopia-Bot plan 13, S3).
-#[allow(clippy::too_many_arguments)]
-fn path_step_cost_with(
-    state: &GameState,
-    unit: &UnitState,
-    aquatic: bool,
-    fly: bool,
-    from: i32,
-    to: i32,
-    zoc: &mut impl FnMut(i32) -> bool,
-    road: &mut impl FnMut(i32) -> bool,
-) -> i32 {
     let settings = get_unit_setting(unit.unit_type);
     let Some(tile) = state.tiles.get(&to) else {
         return 1000;
@@ -1125,7 +1098,7 @@ fn path_step_cost_with(
     let ignores_zoc = settings.skills.contains(&SkillType::Infiltrate)
         || settings.skills.contains(&SkillType::Sneak)
         || unit.effects.contains(&UnitEffect::Invisible);
-    if !ignores_zoc && zoc(to) {
+    if !ignores_zoc && is_adjacent_to_enemy_reference(state, to, unit.owner) {
         return 1000;
     }
     if fly {
@@ -1154,13 +1127,112 @@ fn path_step_cost_with(
             return 10;
         }
     }
-    if road_edge_with(state, unit, from, to, road) {
+    if road_edge_with(state, unit, from, to, &mut |i| is_roadpath_and_usable(state, unit, i)) {
         return 5;
     }
     if matches!(tile.terrain_type, TerrainType::Mountain | TerrainType::Forest)
         || (tile.is_flooded()
             && (settings.skills.contains(&SkillType::Water) || settings.skills.contains(&SkillType::Carry)))
     {
+        return 1000;
+    }
+    if !aquatic && tile.is_algae() {
+        return 1000;
+    }
+    10
+}
+
+/// Polytopia-Bot plan 13, S3: what `path_step_cost` reads of the unit and its tribe, which one search does not change,
+/// worked out once per search.
+struct StepRules {
+    aquatic: bool,
+    fly: bool,
+    creep: bool,
+    ignores_zoc: bool,
+    skate: bool,
+    glide: bool,
+    water_or_carry: bool,
+}
+
+impl StepRules {
+    fn of(state: &GameState, unit: &UnitState, aquatic: bool, fly: bool) -> Self {
+        let settings = get_unit_setting(unit.unit_type);
+        StepRules {
+            aquatic,
+            fly,
+            creep: settings.skills.contains(&SkillType::Creep),
+            ignores_zoc: settings.skills.contains(&SkillType::Infiltrate)
+                || settings.skills.contains(&SkillType::Sneak)
+                || unit.effects.contains(&UnitEffect::Invisible),
+            skate: settings.skills.contains(&SkillType::Skate),
+            glide: state.tribes.get(&unit.owner).is_some_and(|t| {
+                crate::settings::technology::has_technology(&t.tech_vanilla, TechnologyType::Polarism)
+            }),
+            water_or_carry: settings.skills.contains(&SkillType::Water) || settings.skills.contains(&SkillType::Carry),
+        }
+    }
+}
+
+/// `path_step_cost`, with the unit's rules from [`StepRules`] and the zone-of-control check and
+/// `is_roadpath_and_usable` asked through `zoc` and `road` (Polytopia-Bot plan 13, S3).
+fn path_step_cost_with(
+    state: &GameState,
+    unit: &UnitState,
+    rules: &StepRules,
+    from: i32,
+    to: i32,
+    zoc: &mut impl FnMut(i32) -> bool,
+    road: &mut impl FnMut(i32) -> bool,
+) -> i32 {
+    let StepRules { aquatic, fly, creep, ignores_zoc, skate, glide, water_or_carry } = *rules;
+    let Some(tile) = state.tiles.get(&to) else {
+        return 1000;
+    };
+    // Rules v123 (Polytopia-Bot plan 11, row D5): a peace partner's Port serves as the mover's own.
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): a Port on frozen water (Ice) is plain ice, as polytopia-sim's
+    // port checks ask for water.
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a Port on flooded land or Algae counts as on water
+    // (polytopia-sim's `will_embark_onto` reads wetland as water).
+    let own_port = get_structure_type_at(state, to) == Some(StructureType::Port)
+        && tile.is_water_terrain()
+        && crate::functions::port_serves(state, tile.owner, unit.owner);
+    if !aquatic && !fly && own_port {
+        return 1000;
+    }
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion's registered set): Creep does not pass the zone of
+    // control here either (polytopia-sim's movement cost checks it before Creep, as `is_terminal` does), so a
+    // Centipede's path goes round it. Before, Creep ignored it in the path (`ignores_zoc`: Infiltrate, Sneak or
+    // Invisible).
+    if !ignores_zoc && zoc(to) {
+        return 1000;
+    }
+    if fly {
+        return 10;
+    }
+    let ice = tile.is_frozen();
+    if skate {
+        return if ice { 10 } else { 1000 };
+    }
+    if glide && ice {
+        return 9;
+    }
+    let water = matches!(tile.terrain_type, TerrainType::Water | TerrainType::Ocean);
+    if water {
+        if creep {
+            return 10;
+        }
+    } else {
+        if aquatic && !tile.is_flooded() {
+            return 1000;
+        }
+        if creep && tile.terrain_type != TerrainType::Mountain {
+            return 10;
+        }
+    }
+    if road_edge_with(state, unit, from, to, road) {
+        return 5;
+    }
+    if matches!(tile.terrain_type, TerrainType::Mountain | TerrainType::Forest) || (tile.is_flooded() && water_or_carry) {
         return 1000;
     }
     if !aquatic && tile.is_algae() {
@@ -1522,23 +1594,28 @@ fn any_neighbour(size: i32, idx: i32, mut check: impl FnMut(i32) -> bool) -> boo
     false
 }
 
-/// Polytopia-Bot plan 13, S3: marks in `sources` (one byte per tile, all 0) the tiles from which an enemy exerts a zone
-/// of control on `owner`'s units ([`exerts_zoc_on`]): 2 yes, 1 no, 0 no unit. `is_adjacent_to_enemy` asks exactly this
-/// of each neighbour, and a tile no unit stands on exerts none, so [`zoc_from_sources`] answers as it does.
-fn zoc_sources(state: &GameState, owner: PlayerId, sources: &mut [u8]) {
-    for other in state.tribes.values().flat_map(|tribe| &tribe.units) {
-        if let Some(slot) = usize::try_from(other.coords.idx).ok().and_then(|i| sources.get_mut(i))
-            && *slot == 0
-        {
-            *slot = if exerts_zoc_on(state, other.coords.idx, owner) { 2 } else { 1 };
-        }
-    }
+/// Polytopia-Bot plan 13, S3: [`is_adjacent_to_enemy`] with the occupancy, keeping for one search whether each
+/// neighbour it reads exerts a zone of control on `owner`'s units (`sources`, one byte per tile: 0 not read yet, 1 no,
+/// 2 yes). A neighbour's answer depends on the state only, which a search does not change.
+struct ZoneOfControl<'a> {
+    state: &'a GameState,
+    owner: PlayerId,
+    occupied: &'a OccupiedTiles,
+    sources: &'a mut [u8],
 }
 
-/// Polytopia-Bot plan 13, S3: [`is_adjacent_to_enemy`] read from a table [`zoc_sources`] filled.
-#[inline]
-fn zoc_from_sources(size: i32, sources: &[u8], idx: i32) -> bool {
-    any_neighbour(size, idx, |neighbor| sources[neighbor as usize] == 2)
+impl ZoneOfControl<'_> {
+    fn at(&mut self, idx: i32) -> bool {
+        let Self { state, owner, occupied, ref mut sources } = *self;
+        any_neighbour(state.settings.size, idx, |neighbor| {
+            let slot = &mut sources[neighbor as usize];
+            if *slot == 0 {
+                let exerts = occupied.may_contain(neighbor) && exerts_zoc_on(state, neighbor, owner);
+                *slot = if exerts { 2 } else { 1 };
+            }
+            *slot == 2
+        })
+    }
 }
 
 /// Whether the unit at `idx` exerts a zone of control on `owner`'s units (Polytopia-Bot plan 13, S3: taken out of
@@ -1806,6 +1883,113 @@ mod memo_tests {
     use crate::types::{MapSize, MapType, TribeType};
     use crate::Action;
 
+    /// The path search's step cost with the unit's rules worked out once ([`StepRules`]) is the step cost as it was
+    /// (`path_step_cost`), for every pair of neighbouring tiles, for every unit type (as the mover's first unit, with
+    /// and without Invisible), on boards of random games as they are, with Polarism for every tribe, and with every third
+    /// land tile flooded.
+    #[test]
+    fn step_rules_answer_as_the_reference() {
+        use strum::IntoEnumIterator;
+        let maps = [MapType::Drylands, MapType::Lakes, MapType::Archipelago, MapType::WaterWorld];
+        let tribes = [TribeType::Polaris, TribeType::Aquarion, TribeType::Cymanti, TribeType::Elyrion, TribeType::Kickoo];
+        let mut x: u64 = 0x8CB9_2BA7_2F3D_8DD7;
+        let mut next = move || {
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+        let (mut pairs, mut differ_by_rule) = (0usize, 0usize);
+        for g in 0..6usize {
+            let mut game = research::new_match_on(
+                MapSize::Tiny,
+                maps[g % maps.len()],
+                [tribes[g % tribes.len()], tribes[(g + 2) % tribes.len()]],
+                980_001 + g as i64,
+                MatchConfig::new(Opponent::Human, 2),
+            );
+            for ply in 0..100 {
+                if game.is_game_over() {
+                    break;
+                }
+                if ply % 20 == 10 {
+                    for (polarism, flood) in [(false, false), (true, false), (false, true)] {
+                        let mut state = game.state.clone();
+                        if flood {
+                            for (index, tile) in state.tiles.iter_mut() {
+                                if index % 3 == 0 && !tile.is_water_terrain() {
+                                    tile.effects.insert(TileEffect::Flooded);
+                                }
+                            }
+                        }
+                        if polarism {
+                            for tribe in state.tribes.values_mut() {
+                                tribe.tech_vanilla.push(TechnologyState {
+                                    tech_type: TechnologyType::Polarism,
+                                    discovered: true,
+                                    discovered_turn: 0,
+                                });
+                            }
+                        }
+                        let state = &state;
+                        let mover = state.settings.current_player_turn_id;
+                        let Some(first) = state.tribes.get(&mover).and_then(|t| t.units.first()) else { continue };
+                        let size = state.settings.size;
+                        for unit_type in UnitType::iter() {
+                            for invisible in [false, true] {
+                                let mut unit = first.clone();
+                                unit.unit_type = unit_type;
+                                if invisible {
+                                    unit.effects.insert(UnitEffect::Invisible);
+                                } else {
+                                    unit.effects.remove(&UnitEffect::Invisible);
+                                }
+                                let settings = get_unit_setting(unit.unit_type);
+                                let aquatic = settings.skills.contains(&SkillType::Float);
+                                let fly = settings.skills.contains(&SkillType::Fly);
+                                let rules = StepRules::of(state, &unit, aquatic, fly);
+                                let plain = StepRules::of(&game.state, first, false, false);
+                                for from in 0..size * size {
+                                    for to in adjacent_indices(size, from, 1) {
+                                        let new = path_step_cost_with(
+                                            state,
+                                            &unit,
+                                            &rules,
+                                            from,
+                                            to,
+                                            &mut |i| is_adjacent_to_enemy(state, i, unit.owner, None),
+                                            &mut |i| is_roadpath_and_usable(state, &unit, i),
+                                        );
+                                        let old = path_step_cost(state, &unit, aquatic, fly, from, to);
+                                        assert_eq!(new, old, "game {g} ply {ply}: {unit_type:?} {from}->{to}");
+                                        // How often the rules matter: the cost with another unit's rules differs.
+                                        let other = path_step_cost_with(
+                                            state,
+                                            &unit,
+                                            &plain,
+                                            from,
+                                            to,
+                                            &mut |i| is_adjacent_to_enemy(state, i, unit.owner, None),
+                                            &mut |i| is_roadpath_and_usable(state, &unit, i),
+                                        );
+                                        differ_by_rule += usize::from(other != old);
+                                        pairs += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let actions: Vec<Action> =
+                    game.legal_actions().into_iter().filter(|a| *a != Action::Resign).collect();
+                let action = actions[(next() as usize) % actions.len()].clone();
+                let _ = game.play(&action).expect("a legal action");
+            }
+        }
+        eprintln!("step_rules: {pairs} tile pairs, {differ_by_rule} where another unit's rules give another cost");
+        assert!(pairs > 100_000 && differ_by_rule > 1000);
+    }
+
     /// Before every action of random games, for every unit on the board: the reachable tiles and their costs (bit for
     /// bit), and the path to each of a sample of targets, reachable or not, are the reference searches' answers.
     #[test]
@@ -1880,12 +2064,17 @@ mod memo_tests {
                     }
                     reached += new.len();
                     roads += (0..n).filter(|&i| is_roadpath_and_usable(state, unit, i)).count();
-                    // The path search's zone-of-control table answers as `is_adjacent_to_enemy` on every tile.
+                    // The path search's zone of control answers as `is_adjacent_to_enemy` on every tile, asked in a
+                    // random order so that its kept sources come from earlier tiles' questions.
                     let mut sources = vec![0u8; n as usize];
-                    zoc_sources(state, unit.owner, &mut sources);
+                    let mut zone = ZoneOfControl { state, owner: unit.owner, occupied: &occupied, sources: &mut sources };
+                    let start = (next() % n as u64) as i32;
+                    for k in 0..n {
+                        let i = (start + k * 37) % n;
+                        assert_eq!(zone.at(i), is_adjacent_to_enemy_reference(state, i, unit.owner), "game {g}: {i}");
+                    }
                     for i in 0..n {
                         let zoc = is_adjacent_to_enemy_reference(state, i, unit.owner);
-                        assert_eq!(zoc_from_sources(state.settings.size, &sources, i), zoc, "game {g}: zone at {i}");
                         assert_eq!(is_adjacent_to_enemy(state, i, unit.owner, None), zoc, "game {g}: zone at {i}");
                         assert_eq!(is_adjacent_to_enemy(state, i, unit.owner, Some(&occupied)), zoc, "game {g}: {i}");
                         zocs += usize::from(zoc);
