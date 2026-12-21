@@ -1,5 +1,7 @@
 // Modified in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 13, S8): `predict_explorer` on dense per-tile
 // arrays; the original stays as `predict_explorer_reference`, the oracle of `tests/explorer_dense.rs`.
+// Modified 2026-12-21 (Polytopia-Bot plan 13, S13): each step scores only the tiles it may step to, from fog scores kept
+// up to date as tiles are revealed, in place of scoring and spreading over the whole board.
 //! Discovery actions
 
 use crate::actions::city::add_population;
@@ -207,6 +209,12 @@ use std::collections::HashSet;
 /// map three times). The same path and the same revealed tiles, these in ascending order: the reference returns them in
 /// a set's order, which varies between runs, and every caller is order-insensitive. A board whose tile keys fall
 /// outside `0..size²`, or a start outside the board, takes the reference.
+///
+/// Polytopia-Bot plan 13, S13: a step reads the scores of its allowed neighbours only. The reference's three rounds of
+/// spreading give a tile the least of `f + 100·d` over the fog tiles within `d ≤ 3` steps (a king's distance on the
+/// board), or 1000 if there is none; `f` is a fog tile's own score, from 110 to 173, so the nearest fog tiles always win
+/// and the score is `100·d` plus the least `f` at the nearest distance ([`explorer_score_at`]). Each fog score is read
+/// from counts of the hidden tiles (and hidden Lighthouses) around it, kept up to date as the prediction reveals tiles.
 pub fn predict_explorer(state: &GameState, start_idx: i32) -> (Vec<i32>, Vec<i32>) {
     let size = state.settings.size;
     let n = if size > 0 {
@@ -227,27 +235,43 @@ pub fn predict_explorer(state: &GameState, start_idx: i32) -> (Vec<i32>, Vec<i32
         visible[idx as usize] = tile.explorers.contains(&pov_id);
     }
     let mut explored = vec![false; n];
-    let mut scores: Vec<Option<i32>> = vec![None; n];
-    let mut next: Vec<Option<i32>> = vec![None; n];
+    // Lighthouses count in a fog tile's score from version 114 (as `score_fog_tile`).
+    let lighthouse: Vec<bool> = if state.settings.version >= 114 {
+        (0..n as i32)
+            .map(|i| {
+                matches!(state.structures.get(&i), Some(Some(s)) if s.structure_type == StructureType::Lighthouse)
+            })
+            .collect()
+    } else {
+        vec![false; n]
+    };
+    // For each tile, the hidden tiles and hidden Lighthouses within 2 steps of it, itself included.
+    let mut fog = FogCounts {
+        hidden: vec![0; n],
+        lighthouses: vec![0; n],
+    };
+    for r in 0..n {
+        if !visible[r] {
+            fog.add(size, r as i32, lighthouse[r], 1);
+        }
+    }
     let mut path_indices: Vec<i32> = vec![start_idx];
     let mut current_tile = start_idx;
     let mut prev_tile = -1;
 
     for _ in 0..12 {
-        // 1. Scores for all tiles, as `calculate_explorer_scores`.
-        explorer_scores_dense(state, size, &present, &visible, &mut scores, &mut next);
-
-        // 2. Neighbors, as `get_allowed_neighbors` with the simulated view, and the best one.
+        // 1. Neighbors, as `get_allowed_neighbors` with the simulated view.
         let neighbors = allowed_neighbors_dense(state, size, current_tile, &visible);
         if neighbors.is_empty() {
             break; // Poof
         }
 
+        // 2. Their scores, as `calculate_explorer_scores` gives them, and the best one.
         let mut best_score = 10000;
         let mut candidates = Vec::new();
 
         for &n_idx in &neighbors {
-            let mut score = scores[n_idx as usize].unwrap_or(1000);
+            let mut score = explorer_score_at(size, n_idx, &present, &visible, &fog);
 
             // Backtracking penalty
             if n_idx == prev_tile {
@@ -287,6 +311,7 @@ pub fn predict_explorer(state: &GameState, start_idx: i32) -> (Vec<i32>, Vec<i32
             if !visible[r] {
                 visible[r] = true;
                 explored[r] = true;
+                fog.add(size, r_idx, lighthouse[r], -1);
             }
         }
     }
@@ -295,56 +320,58 @@ pub fn predict_explorer(state: &GameState, start_idx: i32) -> (Vec<i32>, Vec<i32
     (path_indices, revealed)
 }
 
-/// `calculate_explorer_scores` on dense arrays: `scores[i]` is the score of tile `i`, `None` where the reference's map
-/// has no entry (read as 1000). `next` is a buffer of the same length.
-fn explorer_scores_dense(
-    state: &GameState,
-    size: i32,
-    present: &[bool],
-    visible: &[bool],
-    scores: &mut [Option<i32>],
-    next: &mut [Option<i32>],
-) {
-    // 1. Initial scoring for all fog tiles of the board.
-    for (i, slot) in scores.iter_mut().enumerate() {
-        *slot = (present[i] && !visible[i])
-            .then(|| score_fog_tile_dense(state, size, visible, i as i32));
-    }
-    // 2. BFS iterations (3 steps): each entry offers its score + 100 to its neighbours, which keep the lowest offer
-    // below what they hold (1000 when they hold nothing), as the reference does in any order.
-    for _ in 0..3 {
-        next.copy_from_slice(scores);
-        for (i, score) in scores.iter().enumerate() {
-            let Some(score) = *score else { continue };
-            let new_score = score + 100;
-            for n_idx in crate::functions::adjacent_indices(size, i as i32, 1) {
-                let slot = &mut next[n_idx as usize];
-                if new_score < slot.unwrap_or(1000) {
-                    *slot = Some(new_score);
+/// Polytopia-Bot plan 13, S13: for each tile, the hidden tiles and the hidden Lighthouses within 2 steps of it (itself
+/// included), as `score_fog_tile` counts them.
+struct FogCounts {
+    hidden: Vec<i32>,
+    lighthouses: Vec<i32>,
+}
+
+impl FogCounts {
+    /// Adds `by` to the counts of every tile within 2 steps of `r`, which is (or stops being) hidden.
+    fn add(&mut self, size: i32, r: i32, lighthouse: bool, by: i32) {
+        let (x, y) = (r % size, r / size);
+        for yy in (y - 2).max(0)..=(y + 2).min(size - 1) {
+            for xx in (x - 2).max(0)..=(x + 2).min(size - 1) {
+                let j = (yy * size + xx) as usize;
+                self.hidden[j] += by;
+                if lighthouse {
+                    self.lighthouses[j] += by;
                 }
             }
         }
-        scores.copy_from_slice(next);
+    }
+
+    /// The fog tile `j`'s own score (`score_fog_tile`).
+    fn score(&self, j: usize) -> i32 {
+        fog_tile_score(self.hidden[j], self.lighthouses[j] > 0)
     }
 }
 
-/// `score_fog_tile` with the view as a dense array.
-fn score_fog_tile_dense(state: &GameState, size: i32, visible: &[bool], idx: i32) -> i32 {
-    let mut reveal_count = 0;
-    let mut has_lighthouse = false;
-    for r_idx in crate::functions::adjacent_indices(size, idx, 2).chain(std::iter::once(idx)) {
-        if !visible[r_idx as usize] {
-            reveal_count += 1;
-            if state.settings.version >= 114 {
-                if let Some(Some(s)) = state.structures.get(&r_idx) {
-                    if s.structure_type == StructureType::Lighthouse {
-                        has_lighthouse = true;
-                    }
+/// Polytopia-Bot plan 13, S13: tile `idx`'s score as `calculate_explorer_scores` gives it (read as 1000 where it has
+/// none). Its three rounds give the least `f + 100·d` over the fog tiles within `d ≤ 3` steps; since every `f` lies in
+/// 110..=173, the fog tiles at the nearest distance always give it.
+fn explorer_score_at(size: i32, idx: i32, present: &[bool], visible: &[bool], fog: &FogCounts) -> i32 {
+    let (x, y) = (idx % size, idx / size);
+    for d in 0..=3 {
+        let mut best = i32::MAX;
+        for yy in (y - d).max(0)..=(y + d).min(size - 1) {
+            let edge_row = (yy - y).abs() == d;
+            for xx in (x - d).max(0)..=(x + d).min(size - 1) {
+                if !edge_row && (xx - x).abs() != d {
+                    continue;
+                }
+                let j = (yy * size + xx) as usize;
+                if present[j] && !visible[j] {
+                    best = best.min(fog.score(j));
                 }
             }
         }
+        if best != i32::MAX {
+            return best + 100 * d;
+        }
     }
-    fog_tile_score(reveal_count, has_lighthouse)
+    1000
 }
 
 /// `get_allowed_neighbors(state, idx, true, Some(visible))` with the view as a dense array.
