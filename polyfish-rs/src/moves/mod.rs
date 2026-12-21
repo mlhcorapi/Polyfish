@@ -876,7 +876,7 @@ pub fn compute_shortest_path(
     came_from.fill(-1);
     // The open list: the lowest priority first, equal priorities in the order they were pushed, as the reference's
     // sorted list (inserted after its equal entries) gives them. Priorities are finite and not negative.
-    let mut open: std::collections::BinaryHeap<OpenEntry> = std::collections::BinaryHeap::new();
+    let mut open: std::collections::BinaryHeap<OpenEntry> = std::collections::BinaryHeap::with_capacity(32);
     let mut pushed = 0u32;
     let mut push = |open: &mut std::collections::BinaryHeap<OpenEntry>, prio: f32, idx: i32| {
         open.push(OpenEntry { prio, order: pushed, idx });
@@ -1488,9 +1488,37 @@ fn is_adjacent_to_enemy(
 ) -> bool {
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): a tail segment (a unit with a leader) exerts no zone of
     // control (polytopia-sim's `exerts_zoc` from version 115).
-    adjacent_indices(state.settings.size, idx, 1).any(|neighbor| {
+    any_neighbour(state.settings.size, idx, |neighbor| {
         occupied.is_none_or(|tiles| tiles.may_contain(neighbor)) && exerts_zoc_on(state, neighbor, owner)
     })
+}
+
+/// Polytopia-Bot plan 13, S3: `is_adjacent_to_enemy` as it was, over `adjacent_indices`, the oracle of `memo_tests`.
+#[cfg(test)]
+fn is_adjacent_to_enemy_reference(state: &GameState, idx: i32, owner: PlayerId) -> bool {
+    adjacent_indices(state.settings.size, idx, 1).any(|neighbor| {
+        get_enemy_at(state, neighbor, owner).is_some_and(|u| u.parent_unit_idx.is_none())
+    })
+}
+
+/// Polytopia-Bot plan 13, S3: whether `check` holds for any of the tiles `adjacent_indices(size, idx, 1)` gives, in the
+/// same order (row by row, then column by column), walked by two plain loops instead of the iterator's adapters.
+#[inline]
+fn any_neighbour(size: i32, idx: i32, mut check: impl FnMut(i32) -> bool) -> bool {
+    let (x, y) = (idx % size, idx / size);
+    let (x_last, y_last) = ((x + 1).min(size - 1), (y + 1).min(size - 1));
+    let mut ny = (y - 1).max(0);
+    while ny <= y_last {
+        let mut nx = (x - 1).max(0);
+        while nx <= x_last {
+            if (nx != x || ny != y) && check(ny * size + nx) {
+                return true;
+            }
+            nx += 1;
+        }
+        ny += 1;
+    }
+    false
 }
 
 /// Polytopia-Bot plan 13, S3: marks in `sources` (one byte per tile, all 0) the tiles from which an enemy exerts a zone
@@ -1509,7 +1537,7 @@ fn zoc_sources(state: &GameState, owner: PlayerId, sources: &mut [u8]) {
 /// Polytopia-Bot plan 13, S3: [`is_adjacent_to_enemy`] read from a table [`zoc_sources`] filled.
 #[inline]
 fn zoc_from_sources(size: i32, sources: &[u8], idx: i32) -> bool {
-    adjacent_indices(size, idx, 1).any(|neighbor| sources[neighbor as usize] == 2)
+    any_neighbour(size, idx, |neighbor| sources[neighbor as usize] == 2)
 }
 
 /// Whether the unit at `idx` exerts a zone of control on `owner`'s units (Polytopia-Bot plan 13, S3: taken out of
@@ -1855,8 +1883,10 @@ mod memo_tests {
                     let mut sources = vec![0u8; n as usize];
                     zoc_sources(state, unit.owner, &mut sources);
                     for i in 0..n {
-                        let zoc = is_adjacent_to_enemy(state, i, unit.owner, None);
+                        let zoc = is_adjacent_to_enemy_reference(state, i, unit.owner);
                         assert_eq!(zoc_from_sources(state.settings.size, &sources, i), zoc, "game {g}: zone at {i}");
+                        assert_eq!(is_adjacent_to_enemy(state, i, unit.owner, None), zoc, "game {g}: zone at {i}");
+                        assert_eq!(is_adjacent_to_enemy(state, i, unit.owner, Some(&occupied)), zoc, "game {g}: {i}");
                         zocs += usize::from(zoc);
                     }
                     if unit.owner != state.settings.current_player_turn_id {
