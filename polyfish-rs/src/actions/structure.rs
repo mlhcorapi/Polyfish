@@ -164,6 +164,13 @@ pub fn destroy_structure(state: &mut GameState, idx: i32) -> UndoCallback {
     }));
 
     adjust_structure_population(state, idx, structure.structure_type, -1, &mut undos);
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): a Fungi also takes back the population each level it grew
+    // gave (polytopia-sim's `do_destroy`: the growth rewards times the level; Polyfish counts the game's level 0 as 1).
+    if structure.structure_type == StructureType::Fungi && structure.level > 1 {
+        if let Some(city) = get_city_owning_tile(state, idx).map(|c| c.idx) {
+            undos.push(add_population(state, city, 1 - structure.level));
+        }
+    }
 
     // Valid stats for undo
     let pov_id = state.settings.current_player_turn_id;
