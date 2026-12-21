@@ -14,6 +14,66 @@ pub fn discover_tiles(
     unit: Option<&UnitState>,
     tile_indices: Option<Vec<i32>>,
 ) -> UndoCallback {
+    explore(state, tribe_id, unit, tile_indices, true)
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, row V7): with Diplomacy, the capital tiles of every tribe the mover has met
+/// are explored (the game's capital vision). The game checks it after every action, after the meeting check, and
+/// meets nobody through it (a tribe seen this way is met by the next action's check), so this explores without
+/// calling `try_discover_other_tribes`.
+pub fn capital_vision(state: &mut GameState) -> UndoCallback {
+    if !state.settings._fow {
+        return Box::new(|_| {});
+    }
+    let pov_id = state.settings.current_player_turn_id;
+    let Some(tribe) = state.tribes.get(&pov_id) else {
+        return Box::new(|_| {});
+    };
+    if tribe.known_players.is_empty()
+        || !crate::settings::technology::has_technology(
+            &tribe.tech_vanilla,
+            crate::types::TechnologyType::Diplomacy,
+        )
+    {
+        return Box::new(|_| {});
+    }
+    let mut capitals: Vec<i32> = state
+        .tiles
+        .iter()
+        .filter(|(_, t)| {
+            t.capital_of > 0
+                && t.capital_of != pov_id
+                && tribe.known_players.contains(&t.capital_of)
+                && !t.explorers.contains(&pov_id)
+        })
+        .map(|(idx, _)| *idx)
+        .collect();
+    if capitals.is_empty() {
+        return Box::new(|_| {});
+    }
+    capitals.sort_unstable();
+    explore(state, pov_id, None, Some(capitals), false)
+}
+
+/// Explore `tiles` for `tribe_id`, who need not be the mover, without the meeting check (T3's `economy::discover`).
+/// Rules v123 (Polytopia-Bot plan 11, row D3): an embassy explores around the host's capital for its builder, and the
+/// builder's capital for a host with Diplomacy.
+pub fn explore_for(state: &mut GameState, tribe_id: PlayerId, mut tiles: Vec<i32>) -> UndoCallback {
+    if !state.settings._fow || tiles.is_empty() {
+        return Box::new(|_| {});
+    }
+    tiles.sort_unstable();
+    tiles.dedup();
+    explore(state, tribe_id, None, Some(tiles), false)
+}
+
+fn explore(
+    state: &mut GameState,
+    tribe_id: PlayerId,
+    unit: Option<&UnitState>,
+    tile_indices: Option<Vec<i32>>,
+    meet: bool,
+) -> UndoCallback {
     let pov_id = tribe_id;
 
     // Determine tiles to reveal
@@ -129,7 +189,9 @@ pub fn discover_tiles(
     }
 
     // Check for other tribes (integrated here or called separately)
-    undos.push(crate::actions::try_discover_other_tribes(state));
+    if meet {
+        undos.push(crate::actions::try_discover_other_tribes(state));
+    }
 
     chain_undos(undos)
 }

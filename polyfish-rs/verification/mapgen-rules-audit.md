@@ -115,7 +115,9 @@ index. Dropping a resource in `Layout::push` must break the proof.
 
 The [starting unit proof](aeneas/geometry/StartingUnit.lean) now establishes
 normal return for any tribe, owner and capital. It checks unit type, owner,
-current, previous and home coordinates, empty effects and 10 health. Fixed
+current, previous and home coordinates, empty effects and full health (15 for
+Quetzali's Defender and Vengir's Swordsman, 10 otherwise; Polytopia-Bot plan 11,
+row T5). Fixed
 enum sets use inline bits. Player IDs also support arbitrary signed overflow
 keys. Imported structures outside the dense range use an indexed overflow
 map. Unbounded maps allocate on first use and an empty name needs no string
@@ -126,9 +128,9 @@ construct these fields need the new types.
 The [quota gate](aeneas/geometry/verify_quota.py) and
 [unit gate](aeneas/geometry/verify_starting_unit.py) trust the pinned Rust
 compiler, Charon, Aeneas and Lean library models, including successful vector
-allocation within the target bounds. The health adapter represents the stored
-binary32 literal as its raw bits and rejects arithmetic or comparisons.
-Changing 10 to 9 must fail Lean. The quota gate strips the unsupported signed
+allocation within the target bounds. The health adapter represents the two stored
+binary32 literals (the default 10 and the full 15) as their raw bits and rejects
+arithmetic or comparisons. Changing 10 to 9, or 15 to 14, must fail Lean. The quota gate strips the unsupported signed
 discriminant attribute from the generated technology enum and preserves its
 constructors. No theorem relies on the numeric encoding of technologies.
 Opaque payload types and sparse getters are present in the translation.

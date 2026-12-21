@@ -77,19 +77,28 @@ impl Move for StepMove {
                     crate::types::UnitEffect::Invisible,
                 );
 
-                let undo_exhaust = crate::actions::units::end_unit_turn(state, unit_owner, unit_idx);
-
+                // Rules v123 (Polytopia-Bot plan 11, row U15): the mover stays where it is and keeps its move (T3's
+                // `core::move_adjacent`); Polyfish used to end its turn. The game's meeting check follows the action.
                 return Ok(MoveResult {
-                    undo: crate::actions::chain_undos(vec![undo_reveal, undo_exhaust]),
+                    undo: undo_reveal,
                     rewards: None,
                 });
             }
         }
 
         let undo = step_unit(state, unit_owner, unit_idx, self.target_index, false);
+        // Rules v123 (Polytopia-Bot plan 11, row D3): ending a move on another player's city is a hostile action against
+        // that player (T3's `core::step`, the game's move action).
+        let city_owner =
+            crate::functions::get_city_at(state, self.target_index).map_or(0, |c| c.owner);
+        let hostile = if city_owner != 0 && city_owner != unit_owner {
+            crate::actions::diplomacy::hostile(state, city_owner)
+        } else {
+            crate::actions::noop_undo()
+        };
 
         Ok(MoveResult {
-            undo,
+            undo: crate::actions::chain_undos(vec![undo, hostile]),
             rewards: None,
         })
     }

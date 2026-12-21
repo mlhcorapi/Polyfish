@@ -78,13 +78,42 @@ impl Move for CaptureMove {
                 let capture_undo = crate::actions::city::capture_city(state, self.src_index)?;
                 undos.push(capture_undo);
 
-                // Update capturer's home
+                // Rules v123 (Polytopia-Bot plan 11, row E6): the other players' units lose this city as their home
+                // (T3's `capture::city`). Before, they kept it.
+                let src = self.src_index;
+                let mut homeless: Vec<(i32, usize, crate::coords::Coords)> = Vec::new();
+                for (&owner, tribe) in state.tribes.iter_mut() {
+                    if owner == unit_owner {
+                        continue;
+                    }
+                    for (i, unit) in tribe.units.iter_mut().enumerate() {
+                        if let Some(home) = unit.home_coords.filter(|h| h.idx == src) {
+                            unit.home_coords = None;
+                            homeless.push((owner, i, home));
+                        }
+                    }
+                }
+                if !homeless.is_empty() {
+                    undos.push(Box::new(move |s: &mut crate::states::GameState| {
+                        for (owner, i, home) in homeless {
+                            if let Some(u) =
+                                s.tribes.get_mut(&owner).and_then(|t| t.units.get_mut(i))
+                            {
+                                u.home_coords = Some(home);
+                            }
+                        }
+                    }));
+                }
+
+                // Update capturer's home. Rules v123 (Polytopia-Bot plan 11, phase 4, found by the rules gate): an
+                // Independent unit (a Dagger) gets none (T3's `capture::city`).
                 let map_size = state.settings.size;
                 if let Some(tribe) = state.tribes.get_mut(&unit_owner) {
                     if let Some(unit) = tribe.units.get_mut(capturer_idx) {
                         let old_home_coords = unit.home_coords;
-                        unit.home_coords =
-                            Some(crate::coords::Coords::from_index(self.src_index, map_size));
+                        let independent = crate::functions::has_skill(unit, crate::types::SkillType::Independent);
+                        unit.home_coords = (!independent)
+                            .then(|| crate::coords::Coords::from_index(self.src_index, map_size));
                         undos.push(Box::new(move |s: &mut crate::states::GameState| {
                             if let Some(t) = s.tribes.get_mut(&unit_owner) {
                                 if let Some(u) = t.units.get_mut(capturer_idx) {

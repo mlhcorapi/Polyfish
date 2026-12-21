@@ -123,6 +123,20 @@ pub struct DiplomacyRelationState {
     pub previous_attack_turn: i32,
     #[serde(default)]
     pub has_offered_peace: bool,
+    /// Rules v123 (Polytopia-Bot plan 11, row D4): the player who broke this pair's peace while the relation is in its
+    /// cool-down after the break, else 0 (T3's `truce_breaker`). The two are protected from each other's hostile actions
+    /// as at peace, without peace's other effects.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub truce_breaker: PlayerId,
+    /// Rules v123 (Polytopia-Bot plan 11, rows D3 and D6): the turn of this player's last hostile action against the other
+    /// (an attack, a capture, ending a move on its city, area damage, a freeze). From it until the start of this player's
+    /// next turn the two are at war, and an embassy between them pays nothing (T3's `hostile_until`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_hostile_turn: Option<i32>,
+}
+
+fn is_zero(v: &i32) -> bool {
+    *v == 0
 }
 
 /// State of a single tile on the map
@@ -321,6 +335,10 @@ pub struct CityState {
     pub rewards: Vec<CityRewardType>,
     #[serde(default)]
     pub _territory: Vec<i32>,
+    /// Rules v123 (Polytopia-Bot plan 11, row C3): an infiltrated city riots: it produces nothing until the end of its
+    /// owner's next turn and cannot be infiltrated again meanwhile (T3's `cities.riot`). Not written while false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub riot: bool,
 }
 
 impl Default for CityState {
@@ -337,6 +355,7 @@ impl Default for CityState {
             owner: 0,
             rewards: Vec::new(),
             _territory: Vec::new(),
+            riot: false,
         }
     }
 }
@@ -392,6 +411,11 @@ pub struct TribeState {
     pub username: StateName,
     #[serde(default)]
     pub built_unique_improvements: UniqueImprovements,
+    /// Rules v123 (Polytopia-Bot plan 11, row B9): monuments whose task this tribe has met at some point; a task once
+    /// met stays met (`settings::tasks::remember_monuments`). Left out of a save while empty, so older saves and
+    /// replays read and write unchanged.
+    #[serde(default, skip_serializing_if = "UniqueImprovements::is_empty")]
+    pub earned_monuments: UniqueImprovements,
     #[serde(default)]
     pub known_players: PlayerIdSet,
     #[serde(default)]
@@ -448,6 +472,7 @@ impl Default for TribeState {
             id: 0,
             username: StateName::default(),
             built_unique_improvements: UniqueImprovements::default(),
+            earned_monuments: UniqueImprovements::default(),
             known_players: PlayerIdSet::default(),
             bot: false,
             score: 0,
@@ -502,6 +527,10 @@ pub struct GameSettings {
     pub win_by_capital: bool,
     #[serde(default)]
     pub win_by_extermination: bool,
+    /// Rules v123 (Polytopia-Bot plan 11, rows D1 and D2): players may offer peace and accept an offer. Off by default,
+    /// as in training's one-on-one games; while it is off a waiting offer can only be declined (T3's `no_peace`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub peace_offers: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub research: Option<crate::research::MatchConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -569,6 +598,7 @@ impl Default for GameSettings {
             seed: 0,
             win_by_capital: false,
             win_by_extermination: false,
+            peace_offers: false,
             research: None,
             might_winner: None,
             _last_player_turn_id: 0,

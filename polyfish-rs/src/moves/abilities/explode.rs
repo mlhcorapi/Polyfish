@@ -91,8 +91,13 @@ impl Move for ExplodeMove {
                 // 1. Deal AOE Damage
                 let adj = crate::functions::get_adjacent_indices(state, explode_tile_idx, 1);
                 for t_idx in adj {
-                    if let Some(enemy_unit) = crate::functions::get_enemy_at(state, t_idx, owner) {
+                    // Rules v123 (Polytopia-Bot plan 11, rows D3 and D5): not a player in a cool-down, and every
+                    // target suffers a hostile action (T3's `cymanti::explode_command`).
+                    if let Some(enemy_unit) = crate::functions::get_enemy_at(state, t_idx, owner)
+                        .filter(|u| !crate::functions::is_protected(state, owner, u.owner))
+                    {
                         let enemy_owner = enemy_unit.owner;
+                        undos.push(crate::actions::diplomacy::hostile(state, enemy_owner));
                         if let Some(e_tribe) = state.tribes.get(&enemy_owner) {
                             if let Some(e_pos) =
                                 e_tribe.units.iter().position(|u| u.coords.idx == t_idx)

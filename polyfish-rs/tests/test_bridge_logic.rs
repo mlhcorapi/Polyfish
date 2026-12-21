@@ -91,6 +91,10 @@ mod tests {
         
         // Land(7)-Water(8)-Land(9)
         state.tiles.get_mut(&8).unwrap().terrain_type = TerrainType::Water;
+        // Rules v123 (Polytopia-Bot plan 11, row M5): without Fishing a bridge cannot be entered from its side, so
+        // the tiles above and below are water and the bridge spans east-west, along the Warrior's step.
+        state.tiles.get_mut(&3).unwrap().terrain_type = TerrainType::Water;
+        state.tiles.get_mut(&13).unwrap().terrain_type = TerrainType::Water;
         
         // Wait, land units can't step on water without a bridge.
         let mut unit = UnitState::default();
@@ -144,6 +148,11 @@ mod tests {
         
         for i in [2, 7, 12, 17, 22] {
             state.tiles.get_mut(&i).unwrap().owner = 1;
+        }
+        // Rules v123 (Polytopia-Bot plan 11, row E5): connections follow T3's model, in which a city's tile links
+        // through its City structure (a Village in Polyfish), as every city has in a game.
+        for i in [2, 22] {
+            create_structure(&mut state, i, StructureType::Village, 1);
         }
 
         // Initially not connected

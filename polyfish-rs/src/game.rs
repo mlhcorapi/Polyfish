@@ -253,10 +253,19 @@ impl Game {
             }
         }
 
-        // 4. Update initial vision for all tribes
+        // 4. Update initial vision for all tribes.
+        // Rules v123 (Polytopia-Bot plan 11, row V5): turns no longer re-explore around units and cities, so a loaded
+        // game keeps the tiles it had explored. Only a tribe that has explored nothing yet (a new game) gets its
+        // starting vision here; before, every load re-explored and could add tiles and score.
         let old_sure = self.state.settings._are_you_sure;
         self.state.settings._are_you_sure = true;
-        let ids: Vec<PlayerId> = self.state.tribes.keys().cloned().collect();
+        let ids: Vec<PlayerId> = self
+            .state
+            .tribes
+            .keys()
+            .cloned()
+            .filter(|id| !self.state.tiles.values().any(|t| t.explorers.contains(id)))
+            .collect();
         for id in ids {
             let _ = update_exploration(&mut self.state, id);
         }
@@ -264,6 +273,9 @@ impl Game {
 
         // 5. Update scores (first time)
         sync_scores(&mut self.state);
+        // Rules v123 (plan 11, row B9): monuments earned in the loaded position (the game does the same before the
+        // first action on an imported state).
+        let _ = crate::settings::tasks::remember_monuments(&mut self.state);
         let _ = crate::settlement::record_observation(&mut self.state);
 
         // 6. A loaded state is a new state: a fresh name (plan 13).
@@ -342,6 +354,8 @@ impl Game {
         self.restamp(); // any change made here gives the state a new name (plan 13)
 
         self.state.settings._are_you_sure = true;
+        let mover = self.state.settings.current_player_turn_id;
+        let explored_before = Self::explored_count(&self.state);
 
         let undo = if game_move.move_type() == MoveType::EndTurn {
             let end_undo = self.end_turn();
@@ -392,6 +406,16 @@ impl Game {
             if self.state.settings._fow {
                 discover_undo = try_discover_other_tribes(&mut self.state);
             }
+            // Rules v123 (plan 11, row V7): Diplomacy's capital vision, after the meeting check.
+            let vision_undo = actions::discovery::capital_vision(&mut self.state);
+            // Rules v123 (plan 11, row E5): an action that explored updates the routes and the mover's connections.
+            let connect_undo = if Self::explored_count(&self.state) != explored_before {
+                actions::connection::update_capital_connections(&mut self.state, mover)
+            } else {
+                actions::noop_undo()
+            };
+            // Rules v123 (plan 11, row B9): every player keeps the monuments it has earned.
+            let monuments_undo = crate::settings::tasks::remember_monuments(&mut self.state);
 
             // Track the move type in recent moves
             self.state
@@ -408,6 +432,9 @@ impl Game {
             Box::new(move |s: &mut GameState| {
                 s.settings._recent_moves.pop();
                 s._history.pop();
+                monuments_undo(s);
+                connect_undo(s);
+                vision_undo(s);
                 discover_undo(s);
                 move_undo(s);
             }) as UndoCallback
@@ -426,6 +453,12 @@ impl Game {
             let _ = crate::settlement::record_observation(s);
             s._stamp = StateStamp::fresh(); // an undo is not exact (discoveries stay), so a new name (plan 13)
         }))
+    }
+
+    /// Rules v123 (Polytopia-Bot plan 11, row E5): the number of (tile, player) explorations, which the game compares
+    /// before and after each action to decide whether routes and the mover's connections are updated.
+    fn explored_count(state: &GameState) -> usize {
+        state.tiles.values().map(|t| t.explorers.len()).sum()
     }
 
     /// Simulate a move for MCTS (does NOT set _are_you_sure, preventing exploration)
@@ -453,6 +486,8 @@ impl Game {
 
         // NOTE: We deliberately do NOT set _are_you_sure = true here
         // This prevents exploration during MCTS simulations
+        let mover = self.state.settings.current_player_turn_id;
+        let explored_before = Self::explored_count(&self.state);
 
         let undo = if game_move.move_type() == MoveType::EndTurn {
             SIM_END_TURN_EDGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -513,6 +548,16 @@ impl Game {
 
             // Try discovering new tribes after the move (won't actually reveal in simulation)
             let discover_undo = try_discover_other_tribes(&mut self.state);
+            // Rules v123 (plan 11, row V7): Diplomacy's capital vision (score credit only in a simulation).
+            let vision_undo = actions::discovery::capital_vision(&mut self.state);
+            // Rules v123 (plan 11, row E5): an action that explored updates the routes and the mover's connections.
+            let connect_undo = if Self::explored_count(&self.state) != explored_before {
+                actions::connection::update_capital_connections(&mut self.state, mover)
+            } else {
+                actions::noop_undo()
+            };
+            // Rules v123 (plan 11, row B9): every player keeps the monuments it has earned.
+            let monuments_undo = crate::settings::tasks::remember_monuments(&mut self.state);
 
             // Track the move type in recent moves
             self.state
@@ -525,6 +570,9 @@ impl Game {
 
             Box::new(move |s: &mut GameState| {
                 s.settings._recent_moves.pop();
+                monuments_undo(s);
+                connect_undo(s);
+                vision_undo(s);
                 discover_undo(s);
                 move_undo(s);
                 s._stamp = StateStamp::fresh(); // plan 13: an undone state gets a new name
@@ -554,6 +602,7 @@ impl Game {
 
         // Track all undos in a chain
         let mut undos: Vec<UndoCallback> = Vec::new();
+        let explored_before = Self::explored_count(state);
 
         // === CHANGE TURN === //
         let active_pov = state.settings.current_player_turn_id;
@@ -562,13 +611,15 @@ impl Game {
         if let Some(tribe) = state.tribes.get_mut(&active_pov) {
             let old_pacifist_turns = tribe.pacifist_turns;
             let old_attacked_this_turn = tribe.attacked_this_turn;
-            if tribe.attacked_this_turn {
-                tribe.pacifist_turns = 0;
-            }
-            // Only track if required meditation tech has been unlocked
-            else if has_technology(&tribe.tech_vanilla, TechnologyType::Meditation) {
-                tribe.pacifist_turns += 1;
-            }
+            // Rules v123 (Polytopia-Bot plan 11, row E7): an attack sets the counter to 0 and End Turn then adds 1
+            // with Meditation, so a turn with an attack ends at 1 (T3's `core::end_turn`). Before, it ended at 0.
+            let base = if tribe.attacked_this_turn {
+                0
+            } else {
+                tribe.pacifist_turns
+            };
+            tribe.pacifist_turns =
+                base + has_technology(&tribe.tech_vanilla, TechnologyType::Meditation) as i32;
             tribe.attacked_this_turn = false;
 
             undos.push(Box::new(move |s| {
@@ -580,6 +631,33 @@ impl Game {
         }
 
         undos.push(actions::process_end_turn_effects(state, active_pov));
+
+        // Rules v123 (Polytopia-Bot plan 11, row C3): the riot of an infiltrated city ends at the end of its owner's
+        // turn (T3's `core::end_turn`).
+        if let Some(tribe) = state.tribes.get_mut(&active_pov) {
+            let ended: Vec<i32> = tribe
+                .cities
+                .iter_mut()
+                .filter(|c| c.riot)
+                .map(|c| {
+                    c.riot = false;
+                    c.idx
+                })
+                .collect();
+            if !ended.is_empty() {
+                undos.push(Box::new(move |s| {
+                    if let Some(t) = s.tribes.get_mut(&active_pov) {
+                        for c in t.cities.iter_mut().filter(|c| ended.contains(&c.idx)) {
+                            c.riot = true;
+                        }
+                    }
+                }));
+            }
+        }
+
+        // Rules v123 (Polytopia-Bot plan 11, row D4): the cool-downs of the player ending its turn end (T3's
+        // `core::end_turn`).
+        undos.push(actions::diplomacy::end_turn(state, active_pov));
 
         state.settings._last_player_turn_id = active_pov;
         state.settings.current_player_turn_id += 1;
@@ -632,8 +710,27 @@ impl Game {
 
         let new_pov = state.settings.current_player_turn_id;
 
-        // Update exploration for new tribe
-        undos.push(update_exploration(state, new_pov));
+        // Rules v123 (Polytopia-Bot plan 11, row V5): nothing is explored at the start of a turn. Tiles are explored
+        // when units move, are trained or upgraded, when borders grow and by the other actions that explore; the
+        // game-start exploration in `from_json` stays.
+
+        // Rules v123 (Polytopia-Bot plan 11, rows D1 and D4): diplomacy's turn start (offers from players gone are
+        // dropped, cool-downs end on their clocks), then each waiting peace offer meets its sender (T3's `core::end_turn`,
+        // the game's "check diplomacy").
+        undos.push(actions::diplomacy::start_turn(state, new_pov));
+        let senders: Vec<PlayerId> = actions::diplomacy::others_in_turn_order(state, new_pov)
+            .into_iter()
+            .filter(|q| {
+                state.tribes[&new_pov]
+                    .relations
+                    .get(q)
+                    .is_some_and(|r| r.has_offered_peace)
+                    && actions::diplomacy::is_alive(state, *q)
+            })
+            .collect();
+        for sender in senders {
+            undos.push(actions::meet_tribe(state, new_pov, sender));
+        }
 
         // Process start turn effects
         undos.push(actions::process_start_turn_effects(state, new_pov));
@@ -651,7 +748,12 @@ impl Game {
                     undos.push(gain_stars(state, spt));
                 }
             }
+            // Rules v123 (Polytopia-Bot plan 11, rows B13 and B14): after the income, which read the stored levels,
+            // the mover's Windmills, Sawmills, Forges and Markets catch up with their neighbours.
+            undos.push(crate::actions::structure::refresh_production_levels(state, new_pov));
         }
+        // Rules v123 (Polytopia-Bot plan 11, row E5): cities that gained enough population off their turn level up now.
+        undos.push(crate::actions::city::start_level_ups(state, new_pov));
 
         // Update all unit states
         if let Some(tribe) = state.tribes.get(&new_pov) {
@@ -697,6 +799,17 @@ impl Game {
                 }
             }
         }
+
+        // Rules v123 (plan 11, row V7): the game checks Diplomacy's capital vision after End Turn too, for the
+        // player whose turn starts.
+        undos.push(actions::discovery::capital_vision(state));
+        // Rules v123 (plan 11, row E5): if the capital vision explored, the routes and the connections of the player
+        // who ended the turn are updated, as after any action that explores.
+        if Self::explored_count(state) != explored_before {
+            undos.push(actions::connection::update_capital_connections(state, active_pov));
+        }
+        // Rules v123 (plan 11, row B9): the game remembers earned monuments after End Turn too.
+        undos.push(crate::settings::tasks::remember_monuments(state));
 
         // Create the combined undo callback
         Box::new(move |s| {

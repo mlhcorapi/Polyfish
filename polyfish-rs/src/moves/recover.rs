@@ -52,10 +52,9 @@ impl Move for RecoverMove {
         };
 
         if let Some(idx) = unit_idx {
-            // Calculate heal amount
-            let in_territory =
-                crate::functions::is_in_own_territory(state, self.src_index, unit_owner);
-            let amount = if in_territory { 4.0 } else { 2.0 };
+            // Calculate heal amount. Rules v123 (Polytopia-Bot plan 11, row D5): a peace partner's territory heals as
+            // the unit's own.
+            let amount = crate::functions::recover_amount(state, self.src_index, unit_owner);
 
             undos.push(heal_unit(state, unit_owner, idx, amount));
             undos.push(end_unit_turn(state, unit_owner, idx));

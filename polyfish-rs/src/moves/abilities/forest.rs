@@ -97,6 +97,8 @@ impl Move for GrowForestMove {
             self.target_index,
             TerrainType::Forest,
         ));
+        // Rules v123 (Polytopia-Bot plan 11, row B10): the new terrain clears the tile's resource (a crop, say).
+        undos.push(consume_resource(state, self.target_index, None));
         undos.push(spend_stars(state, 5));
 
         Ok(MoveResult {

@@ -18,7 +18,7 @@ pub fn generate_unit_action_moves_for_unit(
     let idx = unit.coords.idx;
 
     // Promote
-    if !unit.veteran && unit.kills >= 3 && !functions::has_skill(unit, SkillType::Static) {
+    if functions::is_promotable(unit) {
         moves.push(Box::new(PromoteMove::new(idx)));
     }
 
@@ -31,6 +31,11 @@ pub fn generate_unit_action_moves_for_unit(
         if enemies_around {
             moves.push(Box::new(ExplodeMove::new(idx)));
         }
+    }
+
+    // Rules v123 (Polytopia-Bot plan 11, row M7): disembark in place, whether or not the boat has moved or attacked.
+    if super::disembark::can_disembark(state, unit) {
+        moves.push(Box::new(DisembarkMove::new(idx)));
     }
 
     if unit.moved || unit.attacked {
@@ -98,7 +103,11 @@ pub fn generate_economic_ability_moves(state: &GameState, moves: &mut Vec<Box<dy
         None => return,
     };
 
-    let has_destroy = technology::has_technology(&tribe.tech_vanilla, TechnologyType::FreeSpirit);
+    // Rules v123 (Polytopia-Bot plan 11, row B5): Destroy comes with Chivalry (Aquarion: Spearing), not Free Spirit.
+    let has_destroy = technology::has_technology(
+        &tribe.tech_vanilla,
+        technology::resolve_tech_for_tribe(TechnologyType::Chivalry, tribe.tribe_type),
+    );
     let has_decompose =
         technology::has_technology(&tribe.tech_vanilla, TechnologyType::Construction); // Recycling replaces Construction
     let is_cymanti = tribe.tribe_type == crate::types::TribeType::Cymanti;
@@ -111,7 +120,15 @@ pub fn generate_economic_ability_moves(state: &GameState, moves: &mut Vec<Box<dy
                 }
 
                 if let Some(st_type) = functions::get_structure_type_at(state, tile_idx) {
-                    if st_type != StructureType::Village && st_type != StructureType::Ruin {
+                    // Rules v123 (plan 11, rows B4 and B5): a Lighthouse cannot be destroyed, nor a Bridge with
+                    // any unit on it (a hidden one too).
+                    let blocked = st_type == StructureType::Lighthouse
+                        || (st_type == StructureType::Bridge
+                            && functions::get_unit_at(state, tile_idx).is_some());
+                    if st_type != StructureType::Village
+                        && st_type != StructureType::Ruin
+                        && !blocked
+                    {
                         if is_cymanti && has_decompose {
                             // Prevent infinite decomposition queue
                             let already_queued = state._end_of_turn_queue.iter().any(|q| match q {

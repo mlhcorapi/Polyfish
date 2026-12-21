@@ -303,6 +303,9 @@ fn in_tree_opponent_can_threaten_an_undefended_city() {
     }
     for tile in game.state.tiles.values_mut() {
         tile._unit_owner_id = None;
+        // Rules v123 (Polytopia-Bot plan 11, row V5): a load only gives starting vision to a tribe that has explored
+        // nothing, so this hand-made start clears exploration and gets its vision from the units' new places.
+        tile.explorers.clear();
     }
     game.post_load();
 

@@ -242,6 +242,10 @@ pub fn generate_legal_moves(state: &GameState) -> Vec<Box<dyn Move>> {
     // if let Some(tribe) = state.tribes.get(&pov_id) {
     //     println!("🐛 Player {} has {} stars", pov_id, tribe.stars);
     // }
+    // Rules v123 (Polytopia-Bot plan 11, row D2): a waiting peace offer is answered before anything else, rewards too.
+    if crate::moves::abilities::diplomacy::generate_peace_answers(state, &mut moves) {
+        return moves;
+    }
     crate::moves::reward::generate_reward_moves(state, &mut moves);
     family_lap!(F_REWARDS, moves);
     if !moves.is_empty() {
@@ -348,8 +352,16 @@ fn generate_capture_moves(state: &GameState, unit: &UnitState, moves: &mut Vec<B
             StructureType::Village => {
                 let tile = state.tiles.get(&idx);
                 let tile_owner = tile.map(|t| t.owner);
-                // Village is capturable if it has no owner or is owned by an enemy
-                if tile_owner.is_none() || tile_owner != Some(unit.owner) {
+                // Village is capturable if it has no owner or is owned by an enemy. Rules v123 (Polytopia-Bot plan 11,
+                // row D5): not a protected player's city (T3's `capture`).
+                if tile_owner.is_none()
+                    || (tile_owner != Some(unit.owner)
+                        && !crate::functions::is_protected(
+                            state,
+                            unit.owner,
+                            tile_owner.unwrap_or(0),
+                        ))
+                {
                     moves.push(Box::new(CaptureMove::new(idx)));
                 }
             }
@@ -361,7 +373,10 @@ fn generate_capture_moves(state: &GameState, unit: &UnitState, moves: &mut Vec<B
     }
 
     // Check Starfish (resource)
-    if let Some(Some(resource)) = state.resources.get(&idx).as_ref() {
+    // Rules v123 (Polytopia-Bot plan 11, row B11): Star Fishing is a build, so not on a tile with a structure (a port).
+    if let Some(Some(resource)) = state.resources.get(&idx).as_ref()
+        && crate::functions::get_structure_at(state, idx).is_none()
+    {
         if resource.resource_type == ResourceType::Starfish {
             let tribe = &state.tribes[&unit.owner];
             if crate::settings::technology::has_technology(
@@ -481,11 +496,93 @@ fn step_targets<'a>(
     } else {
         compute_reachable_tiles(state, unit, occupied)
     };
+    let owner = unit.owner;
+    let infiltrate = has_skill(unit.unit_type, SkillType::Infiltrate);
     reachable.into_keys().filter(move |&index| {
+        // Rules v123 (Polytopia-Bot plan 11, row U15): a tile held by a unit hidden from the mover is a destination
+        // (the move reveals it); row M4: see `may_finish_on`.
         index != source
             && (!occupied.may_contain(index)
-                || crate::functions::get_true_unit_at(state, index).is_none())
+                || crate::functions::get_true_unit_at(state, index)
+                    .is_none_or(|other| hidden_from(state, other, owner)))
+            && may_finish_on(state, owner, infiltrate, index)
     })
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, rows U15, M3): a unit of another player is hidden from `viewer` when it is
+/// invisible and its owner is not at peace with the viewer (T3's `State::hidden_from`).
+fn hidden_from(state: &GameState, unit: &UnitState, viewer: PlayerId) -> bool {
+    unit.owner != 0
+        && unit.owner != viewer
+        && unit.effects.contains(&UnitEffect::Invisible)
+        && !crate::functions::is_at_peace(state, viewer, unit.owner)
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, row M4): an Infiltrate unit (a Cloak or Dinghy) never ends its move on an
+/// opponent's city, and no unit ends it on the city of a peace partner, or of a player in the cool-down after a broken
+/// peace (row D4) (T3's `kernels::reach`, "is allowed to finish on tile").
+fn may_finish_on(state: &GameState, owner: PlayerId, infiltrate: bool, idx: i32) -> bool {
+    if crate::functions::get_city_at(state, idx).is_none() {
+        return true;
+    }
+    let city_owner = state.tiles.get(&idx).map_or(0, |t| t.owner);
+    city_owner == 0
+        || city_owner == owner
+        || (!infiltrate && !crate::functions::is_protected(state, owner, city_owner))
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, row M5): without water movement (Fishing), a bridge cannot be entered across
+/// its span: not straight from the east or west onto a north-south bridge, nor straight from the north or south onto
+/// an east-west one. Diagonal steps are allowed (T3's `kernels::bridge_blocks`). Units that float or fly are exempt.
+fn bridge_blocks(state: &GameState, unit: &UnitState, from: i32, to: i32) -> bool {
+    if get_structure_type_at(state, to) != Some(StructureType::Bridge)
+        || has_skill(unit.unit_type, SkillType::Float)
+        || has_skill(unit.unit_type, SkillType::Fly)
+        || state.tiles.get(&to).is_some_and(|t| t.is_frozen())
+    {
+        return false;
+    }
+    let water_move = state.tribes.get(&unit.owner).is_some_and(|tribe| {
+        tribe.tech_vanilla.iter().any(|t| {
+            crate::settings::technology::technology_setting(t.tech_type).unlocks_terrain
+                == Some(TerrainType::Water)
+        })
+    });
+    if water_move {
+        return false;
+    }
+    let size = state.settings.size;
+    let (dx, dy) = (to % size - from % size, to / size - from / size);
+    match crate::moves::build::bridge_span(state, to) {
+        1 => dy == 0,
+        2 => dx == 0,
+        _ => false,
+    }
+}
+
+/// Rules v123 (Polytopia-Bot plan 11, row M1): entering a forest ends the move unless the step runs from a road to a
+/// road (T3's `kernels::forest_step`); a road on the forest tile alone is no longer enough. Creep and Fly units are
+/// exempt, and boats never use roads.
+fn forest_ends_move(state: &GameState, unit: &UnitState, from: i32, to: i32) -> bool {
+    let settings = get_unit_setting(unit.unit_type);
+    if settings.skills.contains(&SkillType::Creep) || settings.skills.contains(&SkillType::Fly) {
+        return false;
+    }
+    if state.tiles.get(&to).is_none_or(|t| t.terrain_type != TerrainType::Forest) {
+        return false;
+    }
+    !road_edge(state, unit, from, to)
+}
+
+/// Both ends of the step are usable roads and the unit may use roads (not a Creep, Fly or Float unit, not onto ice).
+fn road_edge(state: &GameState, unit: &UnitState, from: i32, to: i32) -> bool {
+    let settings = get_unit_setting(unit.unit_type);
+    !settings.skills.contains(&SkillType::Creep)
+        && !settings.skills.contains(&SkillType::Fly)
+        && !settings.skills.contains(&SkillType::Float)
+        && !state.tiles.get(&to).is_some_and(|t| t.is_frozen())
+        && is_roadpath_and_usable(state, unit, from)
+        && is_roadpath_and_usable(state, unit, to)
 }
 
 /// Reachable tiles keyed by index. A `BTreeMap` rather than a `HashMap`
@@ -540,7 +637,9 @@ fn compute_reachable_tiles(
                 continue;
             }
 
-            if !is_steppable(state, unit, n_idx, false, Some(occupied)) {
+            if !is_steppable(state, unit, n_idx, false, Some(occupied))
+                || bridge_blocks(state, unit, current.index, n_idx)
+            {
                 continue;
             }
 
@@ -549,7 +648,10 @@ fn compute_reachable_tiles(
                 continue;
             }
 
-            let new_cost = current.cost + move_cost;
+            let mut new_cost = current.cost + move_cost;
+            if forest_ends_move(state, unit, current.index, n_idx) {
+                new_cost = new_cost.max(effective_movement);
+            }
 
             // "Rounding up" rule: We allow the move even if new_cost > effective_movement,
             // provided current.cost < effective_movement (checked above).
@@ -573,7 +675,164 @@ fn compute_reachable_tiles(
     reachable
 }
 
+/// The path a commanded move takes, which decides the tiles it explores. Rules v123 (Polytopia-Bot plan 11, row V8):
+/// the game's own path search as T3 has it (`pathfinding::search`): A* over a sorted open list (equal priorities
+/// first in, first out), priority = straight-line distance to the target + the cost so far (the start: the Manhattan
+/// distance), costs in tenths of a move (10 a step, 5 road to road, 1000 for a step that ends the move), no closed set
+/// (a tile is queued again whenever its cost improves, or when it has none yet), expansion while the cost is below the
+/// unit's movement × 10, at most 1000 pops, neighbours with the x offset outer and the y offset inner. Returns the
+/// path without the source. If it finds nothing, Polyfish's own search is the fallback (T3 falls back to its
+/// reference Dijkstra).
 pub fn compute_shortest_path(
+    state: &GameState,
+    unit: &UnitState,
+    target_idx: i32,
+) -> Option<Vec<i32>> {
+    let source = unit.coords.idx;
+    if source == target_idx {
+        return Some(Vec::new());
+    }
+    let size = state.settings.size;
+    let n = (size * size) as usize;
+    let max_cost = crate::functions::get_unit_movement(state, unit) * 10;
+    let settings = get_unit_setting(unit.unit_type);
+    let aquatic = settings.skills.contains(&SkillType::Float);
+    let fly = settings.skills.contains(&SkillType::Fly);
+    let accessible = |from: i32, i: i32| {
+        i == source || (is_steppable(state, unit, i, false, None) && !bridge_blocks(state, unit, from, i))
+    };
+    let (tx, ty) = (target_idx % size, target_idx / size);
+    let dist = |i: i32| {
+        let (dx, dy) = (tx - i % size, ty - i / size);
+        ((dy * dy + dx * dx) as f32).sqrt()
+    };
+    let mut cost_so_far = vec![0i32; n];
+    let mut came_from = vec![-1i32; n];
+    // Sorted open list: pop the lowest priority; equal priorities in insertion order.
+    let mut open: std::collections::VecDeque<(f32, i32)> = std::collections::VecDeque::new();
+    let push = |open: &mut std::collections::VecDeque<(f32, i32)>, prio: f32, i: i32| {
+        let at = open.partition_point(|&(p, _)| p <= prio);
+        open.insert(at, (prio, i));
+    };
+    let (sx, sy) = (source % size, source / size);
+    push(&mut open, ((tx - sx).abs() + (ty - sy).abs()) as f32, source);
+    let mut found = false;
+    for _ in 0..1000 {
+        let Some((_, at)) = open.pop_front() else { break };
+        if at == target_idx {
+            found = true;
+            break;
+        }
+        let here = cost_so_far[at as usize];
+        if here < max_cost {
+            let (ax, ay) = (at % size, at / size);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    let (x, y) = (ax + dx, ay + dy);
+                    if (dx == 0 && dy == 0) || x < 0 || y < 0 || x >= size || y >= size {
+                        continue;
+                    }
+                    let dest = y * size + x;
+                    if !accessible(at, dest) {
+                        continue;
+                    }
+                    let next = path_step_cost(state, unit, aquatic, fly, at, dest) + here;
+                    let old = cost_so_far[dest as usize];
+                    if old < 1 || next < old {
+                        cost_so_far[dest as usize] = next;
+                        came_from[dest as usize] = at;
+                        push(&mut open, dist(dest) + next as f32, dest);
+                    }
+                }
+            }
+        }
+        if open.is_empty() {
+            break;
+        }
+    }
+    if found {
+        let mut path = Vec::new();
+        let mut at = target_idx;
+        for _ in 0..=n {
+            if at == source {
+                path.reverse();
+                return Some(path);
+            }
+            path.push(at);
+            match came_from[at as usize] {
+                -1 => break,
+                c => at = c,
+            }
+        }
+    }
+    compute_shortest_path_dijkstra(state, unit, target_idx)
+}
+
+/// The cost of one step for `compute_shortest_path`, in tenths of a move (T3's `pathfinding::search`, "get movement
+/// cost"): 1000 onto the mover's own port (a land unit embarks), into an enemy's zone of control (unless the unit
+/// ignores it), onto land for a boat, onto a mountain or forest (unless road to road), or onto Algae for a land unit;
+/// 5 road to road; else 10. Fly: 10; Creep: 10 on water and on land that is not a mountain; Skate: 10 on ice, else
+/// 1000; a Polarism owner's unit: 9 onto ice.
+fn path_step_cost(state: &GameState, unit: &UnitState, aquatic: bool, fly: bool, from: i32, to: i32) -> i32 {
+    let settings = get_unit_setting(unit.unit_type);
+    let Some(tile) = state.tiles.get(&to) else {
+        return 1000;
+    };
+    let creep = settings.skills.contains(&SkillType::Creep);
+    // Rules v123 (Polytopia-Bot plan 11, row D5): a peace partner's Port serves as the mover's own.
+    let own_port = get_structure_type_at(state, to) == Some(StructureType::Port)
+        && crate::functions::port_serves(state, tile.owner, unit.owner);
+    if !aquatic && !fly && own_port {
+        return 1000;
+    }
+    let ignores_zoc = settings.skills.contains(&SkillType::Infiltrate)
+        || creep
+        || settings.skills.contains(&SkillType::Sneak)
+        || unit.effects.contains(&UnitEffect::Invisible);
+    if !ignores_zoc && is_adjacent_to_enemy(state, to, unit.owner, None) {
+        return 1000;
+    }
+    if fly {
+        return 10;
+    }
+    let ice = tile.is_frozen();
+    if settings.skills.contains(&SkillType::Skate) {
+        return if ice { 10 } else { 1000 };
+    }
+    let glide = state.tribes.get(&unit.owner).is_some_and(|t| {
+        crate::settings::technology::has_technology(&t.tech_vanilla, TechnologyType::Polarism)
+    });
+    if glide && ice {
+        return 9;
+    }
+    let water = matches!(tile.terrain_type, TerrainType::Water | TerrainType::Ocean);
+    if water {
+        if creep {
+            return 10;
+        }
+    } else {
+        if aquatic && !tile.is_flooded() {
+            return 1000;
+        }
+        if creep && tile.terrain_type != TerrainType::Mountain {
+            return 10;
+        }
+    }
+    if road_edge(state, unit, from, to) {
+        return 5;
+    }
+    if matches!(tile.terrain_type, TerrainType::Mountain | TerrainType::Forest)
+        || (tile.is_flooded() && settings.skills.contains(&SkillType::Water))
+    {
+        return 1000;
+    }
+    if !aquatic && tile.is_algae() {
+        return 1000;
+    }
+    10
+}
+
+fn compute_shortest_path_dijkstra(
     state: &GameState,
     unit: &UnitState,
     target_idx: i32,
@@ -582,15 +841,6 @@ pub fn compute_shortest_path(
     // Cap movement at 1 if unit has segments attached
     if unit.child_unit_idx.is_some() {
         effective_movement = 1.0;
-    }
-    // Each edge costs at least half a move. A legal adjacent step costing at
-    // most one cannot be improved, and the search keeps the direct path on ties.
-    if effective_movement > 0.0
-        && crate::functions::get_chebyshev_distance(unit.coords.idx, target_idx, state.settings.size) == 1
-        && is_steppable(state, unit, target_idx, true, None)
-        && (0.0..=1.0).contains(&compute_movement_cost(state, unit, unit.coords.idx, target_idx))
-    {
-        return Some(vec![target_idx]);
     }
     let mut reachable = std::collections::HashMap::new();
     let mut parent = std::collections::HashMap::new();
@@ -640,7 +890,7 @@ pub fn compute_shortest_path(
                 continue;
             }
 
-            if !is_steppable(state, unit, n_idx, true, None) {
+            if !is_steppable(state, unit, n_idx, false, None) || bridge_blocks(state, unit, current.index, n_idx) {
                 continue;
             }
 
@@ -649,7 +899,10 @@ pub fn compute_shortest_path(
                 continue;
             }
 
-            let new_cost = current.cost + move_cost;
+            let mut new_cost = current.cost + move_cost;
+            if forest_ends_move(state, unit, current.index, n_idx) {
+                new_cost = new_cost.max(effective_movement);
+            }
 
             let terminal = is_terminal(state, unit, n_idx, None);
 
@@ -679,9 +932,8 @@ fn compute_movement_cost(state: &GameState, unit: &UnitState, from_idx: i32, to_
         return cost;
     }
 
-    // Road bonus
-    if is_roadpath_and_usable(state, unit, from_idx) && is_roadpath_and_usable(state, unit, to_idx)
-    {
+    // Road bonus. Rules v123 (Polytopia-Bot plan 11, row M1): never for a boat, and never onto ice (T3).
+    if road_edge(state, unit, from_idx, to_idx) {
         return 0.5;
     }
 
@@ -738,8 +990,9 @@ fn is_terminal(
     }
 
     // Embark (Land unit to Port)
+    // Rules v123 (Polytopia-Bot plan 11, row D5): a peace partner's Port serves as the mover's own.
     let is_port = get_structure_type_at(state, tile_idx) == Some(StructureType::Port)
-        && tile.owner == unit.owner;
+        && crate::functions::port_serves(state, tile.owner, unit.owner);
 
     // "Most land units moving into a Port... unable to perform actions... applied to land units"
     // Exceptions: Water, Amphibious, Flying.
@@ -870,10 +1123,24 @@ fn generate_attack_moves(
         return;
     }
 
+    // Rules v123 (Polytopia-Bot plan 11, row U13): only targets on tiles the attacker's owner has explored (T3's
+    // `military::attack_targets`); a hidden unit was already never a target.
+    let explored = |idx: i32| {
+        !state.settings._fow
+            || state.tiles.get(&idx).is_some_and(|t| t.explorers.contains(&unit.owner))
+    };
+
     if crate::functions::has_skill(unit, SkillType::Infiltrate) {
         for target_idx in get_adjacent_indices(state, from_idx, 1) {
-            if crate::functions::is_enemy_city(state, target_idx, unit.owner)
+            // Rules v123 (Polytopia-Bot plan 11, row C3): not a peace partner's city, and not a rioting one (T3's
+            // `military::attack_targets`).
+            let city = crate::functions::get_city_at(state, target_idx);
+            if explored(target_idx)
+                && crate::functions::is_enemy_city(state, target_idx, unit.owner)
                 && !crate::functions::is_under_siege(state, target_idx)
+                && city.is_some_and(|c| {
+                    !c.riot && !crate::functions::is_protected(state, unit.owner, c.owner)
+                })
             {
                 moves.push(Box::new(AttackMove::new(from_idx, target_idx)));
             }
@@ -887,8 +1154,12 @@ fn generate_attack_moves(
 
         // Check all tiles in range
         for target_idx in adjacent_indices(state.settings.size, from_idx, range) {
+            if !explored(target_idx) {
+                continue;
+            }
             if let Some(enemy) = occupied.enemy_at(state, target_idx, unit.owner) {
-                if !crate::functions::is_at_peace(state, unit.owner, enemy.owner) {
+                // Rules v123 (Polytopia-Bot plan 11, row D5): no attack on a player in a cool-down either.
+                if !crate::functions::is_protected(state, unit.owner, enemy.owner) {
                     moves.push(Box::new(AttackMove::new(from_idx, target_idx)));
                 }
             }
@@ -927,9 +1198,19 @@ fn is_steppable(
         }
     }
 
-    // cannot step if the tile is occupied by an enemy (or any unit if strict)
+    // cannot step if the tile is occupied by an enemy (or any unit if strict).
+    // Rules v123 (Polytopia-Bot plan 11, rows U15, M2 and M3): a unit hidden from the mover does not block (moving onto
+    // it reveals it), and a Hide unit, or any unit when the other unit is a peace partner's, may pass through the tile
+    // but not end there (`step_targets`; T3's `kernels::reach`, `hide_passable` and `peace_unit`).
     if occupied.is_none_or(|tiles| tiles.may_contain(idx)) && let Some(other) = get_unit_at(state, idx) {
-        if strict || other.owner != unit.owner {
+        if strict {
+            return false;
+        }
+        if other.owner != unit.owner
+            && !hidden_from(state, other, unit.owner)
+            && !settings.skills.contains(&SkillType::Hide)
+            && !crate::functions::is_at_peace(state, unit.owner, other.owner)
+        {
             return false;
         }
     }
@@ -945,7 +1226,8 @@ fn is_steppable(
             // Pass
         } else if let Some(structure) = get_structure_at(state, idx) {
             if structure.structure_type == StructureType::Port {
-                return tile.owner == unit.owner;
+                // Rules v123 (Polytopia-Bot plan 11, row D5): a peace partner's Port serves as the mover's own.
+                return crate::functions::port_serves(state, tile.owner, unit.owner);
             }
         }
     }

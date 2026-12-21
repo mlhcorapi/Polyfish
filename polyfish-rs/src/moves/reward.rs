@@ -126,6 +126,20 @@ impl Move for RewardMove {
                             let adj = get_adjacent_indices(state, target, 2);
                             undos.push(claim_territory(state, &adj, target, false));
                             undos.push(discover_tiles(state, p_id, None, Some(adj)));
+                            // Rules v123 (Polytopia-Bot plan 11, row E5): the new border can cut the other players'
+                            // connections; the grower's own follow from its exploration (`Game::play_generated`).
+                            let mut others: Vec<i32> = state
+                                .tribes
+                                .keys()
+                                .copied()
+                                .filter(|&q| q != p_id)
+                                .collect();
+                            others.sort_unstable();
+                            for q in others {
+                                undos.push(crate::actions::connection::update_capital_connections(
+                                    state, q,
+                                ));
+                            }
                             undos.push(Box::new(move |s: &mut GameState| {
                                 if let Some(t) = s.tribes.get_mut(&p_id) {
                                     if let Some(c) = t.cities.get_mut(c_idx) {
@@ -217,8 +231,12 @@ pub fn generate_reward_moves(state: &GameState, moves: &mut Vec<Box<dyn Move>>) 
             let mut required = (city.level - 1) as usize;
             let mut offset = 0;
 
-            // Luxidoor skips rewards for level 2 and 3 of their starting capital
-            if is_luxidoor && city.idx == tribe.starting_tile_coords.idx {
+            // Luxidoor skips rewards for level 2 and 3 of their starting capital. Rules v123 (Polytopia-Bot plan 11,
+            // row C5): once the city has been captured, its unchosen levels are written as `None` rewards, which count.
+            if is_luxidoor
+                && city.idx == tribe.starting_tile_coords.idx
+                && !city.rewards.contains(&CityRewardType::None)
+            {
                 required = required.saturating_sub(2);
                 offset = 2;
             }

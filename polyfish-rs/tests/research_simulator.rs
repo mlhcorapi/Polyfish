@@ -1,7 +1,7 @@
 use polyfish::Coords;
 use polyfish::actions::city::{add_population, capture_city};
 use polyfish::actions::structure::{create_structure, destroy_structure};
-use polyfish::functions::{get_city_at, get_city_production, get_unit_at};
+use polyfish::functions::{get_city_at, get_city_production, get_market_income, get_unit_at};
 use polyfish::game::Game;
 use polyfish::moves::{
     AttackMove, BuildMove, CaptureMove, EndTurnMove, Move, ResearchMove, RewardMove, StepMove,
@@ -106,7 +106,17 @@ fn first_contact_respects_fog_and_invisibility() {
     use polyfish::types::UnitEffect;
 
     let mut game = fixture(MapSize::Tiny);
-    let idx = game.state.tribes[&2].units[0].coords.idx;
+    // Rules v123 (Polytopia-Bot plan 11, row V3): seeing a city also meets its tribe, so the unit leaves its capital
+    // (still hidden from player 1) for a neighbouring tile before its own visibility is tested.
+    let capital = game.state.tribes[&2].cities[0].idx;
+    let size = game.state.settings.size;
+    let idx = polyfish::functions::get_adjacent_indices(&game.state, capital, 1)
+        .into_iter()
+        .find(|i| *i != capital && !game.state.tiles[i].is_water_terrain())
+        .expect("the capital has a land neighbour");
+    game.state.tiles[&capital].explorers.remove(&1);
+    game.state.tribes.get_mut(&2).unwrap().units[0].coords =
+        polyfish::coords::Coords::from_index(idx, size);
     game.state.tiles[&idx].explorers.remove(&1);
     let _ = try_discover_other_tribes(&mut game.state);
     assert!(game.state.tribes[&1].known_players.is_empty());
@@ -1113,14 +1123,18 @@ fn loading_a_save_preserves_market_income_across_a_city_border() {
     let _ = create_structure(&mut game.state, sawmill, StructureType::Sawmill, 1);
     let income =
         |state: &GameState, idx| get_city_production(state, get_city_at(state, idx).unwrap());
+    // Rules v123 (Polytopia-Bot plan 11, row E2): a Market pays its owner, not its city; one adjacent Sawmill of the
+    // same owner pays 1 whichever city rules it.
     let home_income = income(&game.state, home);
-    assert_eq!(home_income, 3); // Base, capital bonus, and one adjacent Sawmill.
+    assert_eq!(home_income, 2); // Base and capital bonus.
     assert_eq!(income(&game.state, neighbor), 1);
+    assert_eq!(get_market_income(&game.state, 1), 1);
 
     for ruling_city in [Some(Coords::from_index(home, size)), None] {
         game.state.tiles[&market].ruling_city_coords = ruling_city;
         let reloaded = Game::from_json(&game.to_json().unwrap()).unwrap();
         assert_eq!(income(&reloaded.state, home), home_income);
         assert_eq!(income(&reloaded.state, neighbor), 1);
+        assert_eq!(get_market_income(&reloaded.state, 1), 1);
     }
 }
