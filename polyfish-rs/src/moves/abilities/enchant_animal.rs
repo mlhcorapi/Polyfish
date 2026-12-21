@@ -32,12 +32,9 @@ impl Move for EnchantAnimalMove {
 
         let mut undos = Vec::new();
 
-        // 1. Consume Resource
-        undos.push(crate::actions::resource::consume_resource(
-            state,
-            tile_idx,
-            Some(crate::types::ResourceType::Game),
-        ));
+        // 1. Consume Resource. Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): the game is used up (a consumed
+        // build, polytopia-sim's `build`); before, it was replaced by game and stayed.
+        undos.push(crate::actions::resource::consume_resource(state, tile_idx, None));
 
         // 2. Spend Stars (Costs three stars)
         undos.push(crate::actions::spend_stars(state, cost));
@@ -54,8 +51,10 @@ impl Move for EnchantAnimalMove {
 
         // 4. Create Polytaur
         let unit_type = crate::types::UnitType::Polytaur;
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): the Polytaur belongs to no city (polytopia-sim's
+        // `trained_unit_home`: a unit a build makes off a city tile has no home after version 110).
         undos.push(crate::actions::units::spawn_unit(
-            state, pov_id, unit_type, tile_idx, false,
+            state, pov_id, unit_type, tile_idx, true,
         ));
 
         Ok(MoveResult {

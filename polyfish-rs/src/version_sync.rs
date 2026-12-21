@@ -63,10 +63,15 @@ pub fn get_clear_forest_stars(gs: &GameState) -> i32 {
     }
 }
 
+/// Enchant Animal's price. Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): 3 stars from version 120, the
+/// game's `enchantanimal` cost in polytopia-sim's rules data v28 (used from version 120); older versions keep
+/// Polyfish's prices, for old replays.
 pub fn get_polytaur_cost(gs: &GameState) -> i32 {
     if gs.settings.version <= GameVersion::AquarionRework as i32 {
         2
-    } else {
+    } else if gs.settings.version < 120 {
         1
+    } else {
+        3
     }
 }

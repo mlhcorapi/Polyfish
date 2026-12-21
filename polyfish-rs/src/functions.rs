@@ -539,24 +539,8 @@ pub fn get_city_production(state: &GameState, city: &CityState) -> i32 {
                     let income = ((frozen_count / 20) * 2).min(60); // Max level 30 = 60 stars
                     prod += income;
                 }
-                StructureType::Sanctuary => {
-                    // +1 star for every adjacent wild animal in friendly territory
-                    let adj = crate::functions::get_adjacent_indices(state, idx, 1);
-                    for n_idx in adj {
-                        if let Some(res) = state.resources.get(&n_idx) {
-                            if let Some(r) = res {
-                                if r.resource_type == ResourceType::Game {
-                                    // Must be in player's territory
-                                    if let Some(n_tile) = state.tiles.get(&n_idx) {
-                                        if n_tile.owner == city.owner {
-                                            prod += 1;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): the Sanctuary pays on its own
+                // (`get_sanctuary_income`).
                 _ => {}
             }
         }
@@ -573,10 +557,11 @@ pub fn get_city_production(state: &GameState, city: &CityState) -> i32 {
 /// Get total production for a list of cities: their own income plus the markets of their owner.
 pub fn get_total_production(state: &GameState, cities: &[CityState]) -> i32 {
     // Rules v123 (Polytopia-Bot plan 11, row D6): the owner's embassies pay it on their own.
-    let (markets, embassies) = cities.first().map_or((0, 0), |c| {
+    let (markets, embassies, sanctuaries) = cities.first().map_or((0, 0, 0), |c| {
         (
             get_market_income(state, c.owner),
             get_embassy_income(state, c.owner),
+            get_sanctuary_income(state, c.owner),
         )
     });
     cities
@@ -585,6 +570,47 @@ pub fn get_total_production(state: &GameState, cities: &[CityState]) -> i32 {
         .sum::<i32>()
         + markets
         + embassies
+        + sanctuaries
+}
+
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): every Sanctuary on a tile `owner` owns pays its level in
+/// stars, on its own like a Market: a siege, a riot or negative progress in its city does not stop it (polytopia-sim's
+/// `tile_work`: a building that is not a city earns its work, 1, times its level). Before, it was part of its city's
+/// income and counted game on any neighbour of the same owner, built on or not.
+pub fn get_sanctuary_income(state: &GameState, owner: PlayerId) -> i32 {
+    let stars = crate::settings::structures::get_structure_setting(StructureType::Sanctuary).reward_stars;
+    state
+        .structures
+        .iter()
+        .filter(|(idx, structure)| {
+            structure
+                .as_ref()
+                .is_some_and(|s| s.structure_type == StructureType::Sanctuary)
+                && state.tiles.get(idx).is_some_and(|t| t.owner == owner)
+        })
+        .map(|(&idx, _)| sanctuary_level(state, idx) * stars)
+        .sum()
+}
+
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): a Sanctuary's level is the number of its neighbours of the
+/// same owner that hold game and no building, at most 8 (polytopia-sim's `adjacency_bonus` for an adjacency resource
+/// and `improvement_level`'s cap at the improvement's `max_level`).
+pub fn sanctuary_level(state: &GameState, idx: i32) -> i32 {
+    const SANCTUARY_MAX_LEVEL: i32 = 8;
+    let owner = state.tiles.get(&idx).map_or(0, |t| t.owner);
+    let count = get_adjacent_indices(state, idx, 1)
+        .into_iter()
+        .filter(|&j| {
+            state.tiles.get(&j).is_some_and(|t| t.owner == owner)
+                && state
+                    .resources
+                    .get(&j)
+                    .and_then(|r| r.as_ref())
+                    .is_some_and(|r| r.resource_type == ResourceType::Game)
+                && get_structure_at(state, j).is_none()
+        })
+        .count() as i32;
+    count.min(SANCTUARY_MAX_LEVEL)
 }
 
 /// Rules v123 (Polytopia-Bot plan 11, row B13): every Market on a tile `owner` owns pays its level in stars, on its own:
@@ -638,6 +664,10 @@ pub fn production_level(state: &GameState, idx: i32) -> Option<i32> {
     let structure = get_structure_at(state, idx)?;
     if structure.structure_type == StructureType::Market {
         return None;
+    }
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): a Sanctuary's stored level follows the game around it.
+    if structure.structure_type == StructureType::Sanctuary {
+        return Some(sanctuary_level(state, idx));
     }
     let needs = &crate::settings::structures::get_structure_setting(structure.structure_type).adjacent_types;
     if needs.is_empty() {

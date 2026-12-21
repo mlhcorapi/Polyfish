@@ -8,7 +8,24 @@ use crate::states::GameState;
 use crate::types::ResourceType;
 
 /// Consume a resource at a tile (remove or replace it)
+///
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): then the Sanctuaries around the tile take the level the
+/// game around them now gives (polytopia-sim's surrounding-area check, which ends every build, hunting and the other
+/// consuming builds included, and follows every resource the Sanctuary's Attract creates).
 pub fn consume_resource(
+    state: &mut GameState,
+    tile_idx: i32,
+    replace_type: Option<ResourceType>,
+) -> UndoCallback {
+    let changed = change_resource(state, tile_idx, replace_type);
+    let levels = crate::actions::structure::sync_sanctuaries_around(state, tile_idx);
+    Box::new(move |s| {
+        levels(s);
+        changed(s);
+    })
+}
+
+fn change_resource(
     state: &mut GameState,
     tile_idx: i32,
     replace_type: Option<ResourceType>,

@@ -519,7 +519,13 @@ pub fn step_unit_as(
             // - Before v115: All involuntary moves (pushes) do not exhaust the unit.
             // - v115 and later: Only units with Skate skill avoid exhaustion when pushed.
             // dev: idek, adventure-of-assha_1774823883 crashes because of it. this fixes it.
-            let exhaust = if state.settings.version < 115 {
+            // - Rules v123 (Polytopia-Bot plan 11 amendment 3, row K7; the owner's ruling of 2026-12-21, after
+            //   polytopia-sim): from version 123 a push does not use the unit up (retail's move with the reason Push);
+            //   a push that embarks or disembarks it still does, below. An advance after a kill or a segment following
+            //   its leader (involuntary, not pushed) is unchanged.
+            let exhaust = if pushed && state.settings.version >= 123 {
+                false
+            } else if state.settings.version < 115 {
                 !involuntary
             } else {
                 !involuntary || !has_skill(unit.unit_type, SkillType::Skate)
@@ -697,6 +703,10 @@ pub fn step_unit_as(
     });
     let disembark = passenger.filter(|_| !destination.is_water_terrain());
     let mut should_remove_invis = false;
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, row K3; the owner, 2026-12-21): boarding spends the unit's attack,
+    // as both references have it (polytopia-sim's `embark`; T3's move gives no Dash after an embark), so a Cloak boarding
+    // as a Dinghy or a Dagger as a Pirate keeps no attack.
+    let mut embarked = false;
 
     // Embark logic
     if is_port
@@ -729,6 +739,10 @@ pub fn step_unit_as(
                         unit.passenger_type = Some(old_type);
                     }
                 }
+                embarked = !matches!(
+                    old_type,
+                    UnitType::Raft | UnitType::Pirate | UnitType::Juggernaut | UnitType::Dinghy
+                );
             }
         }
     }
@@ -769,6 +783,15 @@ pub fn step_unit_as(
         }
     }
 
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, row K7): a push that embarks or disembarks the unit uses it up,
+    // as polytopia-sim's `embark` and `disembark` do; the undo of this step restores both flags.
+    if pushed && state.settings.version >= 123 && (embarked || disembark.is_some()) {
+        if let Some(unit) = state.tribes.get_mut(&unit_owner).and_then(|t| t.units.get_mut(unit_idx)) {
+            unit.moved = true;
+            unit.attacked = true;
+        }
+    }
+
     // Rules v123 (Polytopia-Bot plan 11, row U14): a unit that embarks as a boat with Stomp (a Giant becoming a
     // Juggernaut) stomps where it embarked (T3's `relocate_one`), after a push too (found by the rules gate).
     let new_type = state.tribes[&unit_owner].units[unit_idx].unit_type;
@@ -794,6 +817,22 @@ pub fn step_unit_as(
         }));
     }
 
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): a unit that grows and lands more than two turns after it
+    // was made grows up at once, a free upgrade to its next stage if the owner has that unit unlocked (polytopia-sim's
+    // `disembark`; on board it does not grow at the end of the turn, `grow_units`).
+    if let Some(land_unit_type) = disembark {
+        let now = state.settings.turn;
+        let created = state.tribes[&unit_owner].units[unit_idx].created_turn;
+        if let Some((target, _)) = crate::actions::grows_into(land_unit_type)
+            && now - created > 2
+            && crate::moves::upgrade::upgrade_unlocked(&state.tribes[&unit_owner], target)
+        {
+            if let Ok(undo) = upgrade_unit_paying(state, to_tile_idx, target, 0) {
+                undos.push(undo);
+            }
+        }
+    }
+
     let has_dash = crate::functions::has_skill(
         {
             let tribe = state.tribes.get(&unit_owner).unwrap();
@@ -806,6 +845,7 @@ pub fn step_unit_as(
     // If unit has dash, we might want to reset it.
     if !involuntary
         && disembark.is_none()
+        && !embarked
         && !old_moved
         && !old_attacked  // prevent Dash after Escape (which resets moved but not attacked)
         && has_dash
@@ -831,6 +871,15 @@ pub fn step_unit_as(
                     // println!("DEBUG STEP: Dash triggered! Unit {} attacked set to false", unit.coords.idx);
                 }
             }
+        }
+    }
+
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, row K3; the owner, 2026-12-21): the move that hides a Hide unit
+    // spends its attack, so a Cloak cannot infiltrate on the turn it hides (polytopia-sim's hide action; T3 sets the
+    // same flag). The undo below restores the flag.
+    if should_remove_invis {
+        if let Some(unit) = state.tribes.get_mut(&unit_owner).and_then(|t| t.units.get_mut(unit_idx)) {
+            unit.attacked = true;
         }
     }
 
@@ -2150,7 +2199,8 @@ pub fn infiltration_spawn_order(state: &GameState, owner: PlayerId, city_idx: i3
 }
 
 /// Infiltrate a city with a Cloak or Dinghy. Rules v123 (Polytopia-Bot plan 11, row C3), T3's
-/// `infiltration::execute`: the infiltrator is used up (a casualty); the city's unit, if any, is hit as by a Dagger
+/// `infiltration::execute`: the infiltrator is used up (not a casualty: Polytopia-Bot plan 11 amendment 3, row K6, the
+/// owner's ruling of 2026-12-21, after polytopia-sim; T3 counts one); the city's unit, if any, is hit as by a Dagger
 /// (no hit back; a kill counts for the infiltrator's owner, no unit gets it); the owner gains the city's own production
 /// (+1 for its owner's capital); the city riots; and as many Daggers as its level (at most 5) spawn, without a home, on
 /// [`infiltration_spawn_order`]'s tiles, a Pirate on water that is not a bridge.
@@ -2175,7 +2225,7 @@ pub fn infiltrate_city(
     let count = level.clamp(0, 5) as usize;
 
     // 1. The infiltrator is used up.
-    undos.push(remove_unit(state, unit_owner, unit_idx, None, None));
+    undos.push(remove_unit_counted(state, unit_owner, unit_idx, None, None, false));
 
     // 2. The city's unit takes a Dagger's attack.
     let defender = state.tribes.iter().find_map(|(&o, t)| {
@@ -2624,15 +2674,28 @@ pub fn upgrade_unit(
     tile_idx: i32,
     target_type: crate::types::UnitType,
 ) -> Result<UndoCallback, String> {
+    let cost = crate::settings::get_unit_setting(target_type).cost;
+    upgrade_unit_paying(state, tile_idx, target_type, cost)
+}
+
+/// [`upgrade_unit`] at a given price: a unit that grows up is an upgrade that costs nothing (polytopia-sim's
+/// `upgrade_unit` with cost 0). Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): the upgraded unit is a new
+/// unit, made this turn, with no kills and no promotion, unless it carries a passenger (a boat's passenger keeps its
+/// own); its damage carries over, as before.
+pub fn upgrade_unit_paying(
+    state: &mut GameState,
+    tile_idx: i32,
+    target_type: crate::types::UnitType,
+    cost: i32,
+) -> Result<UndoCallback, String> {
     use crate::actions::spend_stars;
     use crate::settings::get_unit_setting;
 
-    let settings = get_unit_setting(target_type);
     let mut undos: Vec<UndoCallback> = Vec::new();
 
     // 1. Spend stars
-    if settings.cost > 0 {
-        undos.push(spend_stars(state, settings.cost));
+    if cost > 0 {
+        undos.push(spend_stars(state, cost));
     }
 
     // 2. Find and update unit
@@ -2669,6 +2732,7 @@ pub fn upgrade_unit(
         return Err("Tribe not found".to_string());
     };
 
+    let now = state.settings.turn;
     if let Some(tribe) = state.tribes.get_mut(&unit_owner) {
         if let Some(unit) = tribe.units.get_mut(unit_idx) {
             let old_max_hp = crate::functions::get_unit_max_health(unit);
@@ -2687,6 +2751,13 @@ pub fn upgrade_unit(
             let new_max_hp = crate::functions::get_unit_max_health(unit);
             unit.health = (new_max_hp - damage).max(1.0);
 
+            let (old_created, old_kills, old_veteran) = (unit.created_turn, unit.kills, unit.veteran);
+            if unit.passenger_type.is_none() {
+                unit.created_turn = now;
+                unit.kills = 0;
+                unit.veteran = false;
+            }
+
             // Undo closure data
             let score_to_restore = score_diff;
 
@@ -2695,6 +2766,9 @@ pub fn upgrade_unit(
                     if let Some(u) = t.units.get_mut(unit_idx) {
                         u.unit_type = old_type;
                         u.health = old_health;
+                        u.created_turn = old_created;
+                        u.kills = old_kills;
+                        u.veteran = old_veteran;
                         t.score -= score_to_restore;
                     }
                 }

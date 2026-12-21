@@ -524,7 +524,6 @@ pub fn freeze_area(
 /// Process effects at the start of a player's turn
 pub fn process_start_turn_effects(state: &mut GameState, player_id: PlayerId) -> UndoCallback {
     let mut undos: Vec<UndoCallback> = Vec::new();
-    let mut growth_candidates = Vec::new();
     let mut boat_indices = Vec::new();
 
     // Scope for immutable borrow of state.tribes
@@ -534,82 +533,12 @@ pub fn process_start_turn_effects(state: &mut GameState, player_id: PlayerId) ->
             None => return noop_undo(),
         };
 
-        // Dragon Growth Logic
-        // Iterate through units to find growing dragons
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): units grow up at the end of their owner's turn
+        // (`grow_units`), not at the start of the next.
         for (unit_idx, unit) in tribe.units.iter().enumerate() {
-            if crate::functions::has_skill(unit, SkillType::Grow) {
-                growth_candidates.push(unit_idx);
-            }
             // Also collect boat indices
             if unit.passenger_type.is_some() {
                 boat_indices.push(unit_idx);
-            }
-        }
-    }
-
-    for unit_idx in growth_candidates {
-        // Re-borrow for mutation
-        if let Some(tribe) = state.tribes.get_mut(&player_id) {
-            if let Some(unit) = tribe.units.get_mut(unit_idx) {
-                let age = state.settings.turn - unit.created_turn;
-
-                // Checks for evolution
-                let mut new_type = None;
-
-                match unit.unit_type {
-                    UnitType::DragonEgg => {
-                        // Egg -> Baby Dragon after 3 turns
-                        if age > 3 {
-                            new_type = Some(UnitType::BabyDragon);
-                        }
-                    }
-                    UnitType::BabyDragon => {
-                        // Baby -> Fire Dragon after 3 more turns (total 6 turns from creation)
-                        if age > 6 {
-                            new_type = Some(UnitType::FireDragon);
-                        }
-                    }
-                    UnitType::InsectEgg => {
-                        if age > 2 {
-                            new_type = Some(UnitType::Larva);
-                        }
-                    }
-                    UnitType::Larva => {
-                        // Larva -> Moth after 3 turns (Total 5 turns: 2 as Egg + 3 as Larva)
-                        if age > 5 {
-                            new_type = Some(UnitType::Moth);
-                        }
-                    }
-                    _ => {}
-                }
-
-                if let Some(target_type) = new_type {
-                    let old_type = unit.unit_type;
-                    let old_health = unit.health;
-
-                    // Inherit damage: new_hp = new_max - (old_max - current_hp)
-                    let old_max_hp = crate::functions::get_unit_max_health(unit);
-                    let mut damage = old_max_hp - unit.health;
-
-                    // Support for bug in versions < 115: Damage not inherited
-                    if state.settings.version < 115 {
-                        damage = 0.0;
-                    }
-
-                    unit.unit_type = target_type;
-                    let new_max_hp = crate::functions::get_unit_max_health(unit);
-                    unit.health = (new_max_hp - damage).max(1.0); // Minimum 1 HP
-
-                    // Add undo
-                    undos.push(Box::new(move |s| {
-                        if let Some(t) = s.tribes.get_mut(&player_id) {
-                            if let Some(u) = t.units.get_mut(unit_idx) {
-                                u.unit_type = old_type;
-                                u.health = old_health;
-                            }
-                        }
-                    }));
-                }
             }
         }
     }
@@ -772,66 +701,92 @@ pub fn process_start_turn_effects(state: &mut GameState, player_id: PlayerId) ->
     // (SkillType::AutoFreeze in units::step_unit) and its income by IceBank.
     // The one missing piece is the Outpost network (settings::structures::unimplemented_reason).
 
-    // Sanctuary Animal Spawning Logic
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): the Sanctuary's Attract runs after the income, in
+    // `sanctuary_attract`.
+
+    chain_undos(undos)
+}
+
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion; polytopia-sim's `attract_target`): at the start of its
+/// owner's turn (not turn 0), after the income, when its age is a multiple of its growth rate (2), each Sanctuary fills
+/// one forest with game: the first tile of the radius-1 area, column by column from the west and each column from the
+/// north, that its owner owns and that is a forest with no building and no resource. The game lands after the income is
+/// counted, so it pays from the next turn. Polyfish filled a random adjacent forest, of any owner, every 3 turns, before
+/// the income.
+pub fn sanctuary_attract(state: &mut GameState, player_id: PlayerId) -> UndoCallback {
     let mut spawns = Vec::new();
+    let width = state.settings.size;
     for (&idx, structure_opt) in state.structures.iter() {
-        if let Some(structure) = structure_opt {
-            if structure.structure_type == StructureType::Sanctuary {
-                if let Some(tile) = state.tiles.get(&idx) {
-                    if tile.owner == player_id {
-                        let age = state.settings.turn - structure.founded;
-                        // Spawns every 3 turns (turns 3, 6, 9... after building)
-                        if age > 0 && age % 3 == 0 {
-                            // Find empty adjacent forests
-                            let adj = get_adjacent_indices(state, idx, 1);
-                            let mut forest_candidates = Vec::new();
-                            for a_idx in adj {
-                                if let Some(a_tile) = state.tiles.get(&a_idx) {
-                                    if a_tile.terrain_type == TerrainType::Forest {
-                                        let has_resource = state
-                                            .resources
-                                            .get(&a_idx)
-                                            .and_then(|r| r.as_ref())
-                                            .is_some();
-                                        // Empty forest: No resource and no structure
-                                        if !has_resource
-                                            && crate::functions::get_structure_at(state, a_idx)
-                                                .is_none()
-                                        {
-                                            forest_candidates.push(a_idx);
-                                        }
-                                    }
-                                }
-                            }
-                            if !forest_candidates.is_empty() {
-                                // Select one at random using state seed for determinism
-                                use rand::SeedableRng;
-                                use rand::seq::IndexedRandom;
-                                let mut rng = rand::rngs::StdRng::seed_from_u64(
-                                    (state.initial_seed as u64)
-                                        ^ (state.settings.turn as u64)
-                                        ^ (idx as u64),
-                                );
-                                if let Some(&spawn_idx) = forest_candidates.choose(&mut rng) {
-                                    spawns.push(spawn_idx);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        let Some(structure) = structure_opt else { continue };
+        if structure.structure_type != StructureType::Sanctuary
+            || state.tiles.get(&idx).is_none_or(|t| t.owner != player_id)
+            || (state.settings.turn - structure.founded) % 2 != 0
+        {
+            continue;
+        }
+        let (x, y) = (idx % width, idx / width);
+        let target = (-1..=1)
+            .flat_map(|dx| (-1..=1).map(move |dy| (x + dx, y + dy)))
+            .filter(|&(nx, ny)| nx >= 0 && ny >= 0 && nx < width && ny < width)
+            .map(|(nx, ny)| ny * width + nx)
+            .find(|&a_idx| {
+                state
+                    .tiles
+                    .get(&a_idx)
+                    .is_some_and(|t| t.owner == player_id && t.terrain_type == TerrainType::Forest)
+                    && state.resources.get(&a_idx).and_then(|r| r.as_ref()).is_none()
+                    && crate::functions::get_structure_at(state, a_idx).is_none()
+            });
+        if let Some(spawn_idx) = target {
+            spawns.push(spawn_idx);
         }
     }
-
-    // Apply spawning
+    let mut undos: Vec<UndoCallback> = Vec::new();
     for spawn_idx in spawns {
-        undos.push(crate::actions::resource::create_resource(
-            state,
-            spawn_idx,
-            ResourceType::Game,
-        ));
+        undos.push(crate::actions::resource::create_resource(state, spawn_idx, ResourceType::Game));
     }
+    chain_undos(undos)
+}
 
+/// What a unit that grows turns into, and after how many turns (polytopia-sim's rules data v28: `growth_rate` and the
+/// unit whose `upgrades_from` names it).
+pub fn grows_into(unit_type: UnitType) -> Option<(UnitType, i32)> {
+    match unit_type {
+        UnitType::DragonEgg => Some((UnitType::BabyDragon, 3)),
+        UnitType::BabyDragon => Some((UnitType::FireDragon, 3)),
+        UnitType::InsectEgg => Some((UnitType::Larva, 1)),
+        UnitType::Larva => Some((UnitType::Moth, 3)),
+        _ => None,
+    }
+}
+
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): at the end of its owner's turn, a unit that grows and has
+/// lived its growth rate in turns since it was made grows up, as an upgrade that costs nothing, so its age starts again
+/// (polytopia-sim's `end_of_turn_effects`). Polyfish grew it at the start of the owner's next turn, counting from the
+/// first stage. A unit on board does not grow.
+pub fn grow_units(state: &mut GameState, player_id: PlayerId) -> UndoCallback {
+    let turn = state.settings.turn;
+    let due: Vec<(i32, UnitType)> = state
+        .tribes
+        .get(&player_id)
+        .map(|t| {
+            t.units
+                .iter()
+                .filter(|u| u.passenger_type.is_none() && crate::functions::has_skill(u, SkillType::Grow))
+                .filter_map(|u| {
+                    grows_into(u.unit_type)
+                        .filter(|&(_, rate)| turn - u.created_turn >= rate)
+                        .map(|(into, _)| (u.coords.idx, into))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut undos: Vec<UndoCallback> = Vec::new();
+    for (tile_idx, into) in due {
+        if let Ok(undo) = crate::actions::units::upgrade_unit_paying(state, tile_idx, into, 0) {
+            undos.push(undo);
+        }
+    }
     chain_undos(undos)
 }
 
@@ -955,6 +910,9 @@ pub fn process_end_turn_effects(state: &mut GameState, _player_id: PlayerId) -> 
             ));
         }
     }
+
+    // 3b. Units that grow up (Rules v123, Polytopia-Bot plan 11 amendment 3: after the heals, as polytopia-sim does)
+    undos.push(grow_units(state, active_player));
 
     // 4. End of turn queue
     let queue: Vec<EndOfTurnAction> = state._end_of_turn_queue.drain(..).collect();

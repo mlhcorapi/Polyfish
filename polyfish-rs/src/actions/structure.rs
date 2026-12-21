@@ -209,9 +209,11 @@ pub fn destroy_structure(state: &mut GameState, idx: i32) -> UndoCallback {
 /// The structures whose level the game keeps from their neighbours: Windmill, Sawmill, Forge (a count of the Farms,
 /// Lumber Huts or Mines around them) and Market (from those three's levels).
 fn has_neighbour_level(structure_type: StructureType) -> bool {
-    !get_structure_setting(structure_type)
-        .adjacent_types
-        .is_empty()
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): and the Sanctuary, from the game around it.
+    structure_type == StructureType::Sanctuary
+        || !get_structure_setting(structure_type)
+            .adjacent_types
+            .is_empty()
 }
 
 /// Rules v123 (Polytopia-Bot plan 11, rows B13 and B14): store every Windmill's, Sawmill's and Forge's level (the
@@ -255,6 +257,39 @@ pub fn sync_production_levels(state: &mut GameState) -> UndoCallback {
     Box::new(move |s: &mut GameState| {
         for (idx, level) in old_levels.into_iter().rev() {
             if let Some(Some(structure)) = s.structures.get_mut(&idx) {
+                structure.level = level;
+            }
+        }
+    })
+}
+
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): every Sanctuary on `idx` or next to it takes the level the
+/// game around it gives (polytopia-sim's surrounding-area check; a Sanctuary gives no population, so its level moves
+/// in one step).
+pub fn sync_sanctuaries_around(state: &mut GameState, idx: i32) -> UndoCallback {
+    let mut tiles = crate::functions::get_adjacent_indices(state, idx, 1);
+    tiles.push(idx);
+    let mut old_levels: Vec<(i32, i32)> = Vec::new();
+    for j in tiles {
+        let is_sanctuary =
+            get_structure_at(state, j).is_some_and(|s| s.structure_type == StructureType::Sanctuary);
+        if !is_sanctuary {
+            continue;
+        }
+        let level = crate::functions::sanctuary_level(state, j);
+        if let Some(Some(structure)) = state.structures.get_mut(&j) {
+            if structure.level != level {
+                old_levels.push((j, structure.level));
+                structure.level = level;
+            }
+        }
+    }
+    if old_levels.is_empty() {
+        return Box::new(|_| {});
+    }
+    Box::new(move |s: &mut GameState| {
+        for (j, level) in old_levels.into_iter().rev() {
+            if let Some(Some(structure)) = s.structures.get_mut(&j) {
                 structure.level = level;
             }
         }
@@ -467,6 +502,21 @@ fn adjust_structure_population(
 }
 
 /// Capture a ruin and gain rewards
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, row K2; the owner's ruling of 2026-12-21, after polytopia-sim): the
+/// ruin's veteran Rammer scores the Warrior it carries, as [`crate::score::get_unit_score`] counts a passenger. T3, and
+/// Polyfish before, scored the Rammer only, so the stored score drifted 10 below the recomputed one.
+fn score_ruin_passenger(state: &mut GameState, owner: crate::states::PlayerId, passenger: UnitType) -> UndoCallback {
+    let gain = crate::score::UNIT_COST_SCORE * crate::settings::units::get_unit_setting(passenger).cost;
+    if let Some(t) = state.tribes.get_mut(&owner) {
+        t.score += gain;
+    }
+    Box::new(move |s: &mut GameState| {
+        if let Some(t) = s.tribes.get_mut(&owner) {
+            t.score -= gain;
+        }
+    })
+}
+
 pub fn capture_ruin(
     state: &mut GameState,
     tile_idx: i32,
@@ -574,6 +624,7 @@ pub fn capture_ruin(
                             u.health = crate::functions::get_unit_max_health(u);
                             u.passenger_type = Some(UnitType::Warrior);
                         }
+                        undos.push(score_ruin_passenger(state, pov_id, UnitType::Warrior));
                     }
                 } else {
                     let unit_type = if let Some(t) = state.tribes.get(&pov_id) {
@@ -765,6 +816,7 @@ pub fn capture_ruin(
                                 u.passenger_type = old_pass;
                             }
                         }) as UndoCallback);
+                        undos.push(score_ruin_passenger(s, pov_id, UnitType::Warrior));
                     }
                 }
                 Err(_) => {}
