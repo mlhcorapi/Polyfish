@@ -31,15 +31,11 @@ impl PlayerIdSet {
         self.mask.count_ones() as usize + self.overflow.as_ref().map_or(0, |ids| ids.len())
     }
 
-    /// Added in the mlhcorapi/Polyfish fork (Polytopia-Bot plan 13, S11): the set as its inline mask, or `None` when
-    /// it holds an id past the mask.
+    /// Added in the mlhcorapi/Polyfish fork (Polytopia-Bot plan 13, S11): the set's inline mask, and whether it also
+    /// holds ids past the mask.
     #[inline]
-    pub(crate) fn inline_mask(&self) -> Option<u64> {
-        if self.overflow.is_none() {
-            Some(self.mask)
-        } else {
-            None
-        }
+    pub(crate) fn mask_and_overflow(&self) -> (u64, bool) {
+        (self.mask, self.overflow.is_some())
     }
 
     pub fn contains(&self, player: &PlayerId) -> bool {

@@ -117,28 +117,33 @@ impl BoardTiles {
         let Storage::Indexed(tiles) = &self.0 else {
             return false;
         };
+        let mut overflow = false;
         out.clear();
-        out.reserve(tiles.len());
-        for (_, tile) in tiles {
-            match tile.explorers.inline_mask() {
-                Some(mask) => out.push(mask),
-                None => return false,
-            }
-        }
-        true
+        out.extend(tiles.iter().map(|(_, tile)| {
+            let (mask, over) = tile.explorers.mask_and_overflow();
+            overflow |= over;
+            mask
+        }));
+        !overflow
     }
 
     /// Added in the mlhcorapi/Polyfish fork (Polytopia-Bot plan 13, S11): whether the board holds exactly these
-    /// explorer masks ([`Self::explorer_masks`]), tile for tile.
+    /// explorer masks ([`Self::explorer_masks`]), tile for tile, with no set past its mask.
     pub(crate) fn explorer_masks_equal(&self, masks: &[u64]) -> bool {
         let Storage::Indexed(tiles) = &self.0 else {
             return false;
         };
-        tiles.len() == masks.len()
-            && tiles
-                .iter()
-                .zip(masks)
-                .all(|((_, tile), &mask)| tile.explorers.inline_mask() == Some(mask))
+        if tiles.len() != masks.len() {
+            return false;
+        }
+        let mut differ = 0u64;
+        let mut overflow = false;
+        for ((_, tile), &mask) in tiles.iter().zip(masks) {
+            let (now, over) = tile.explorers.mask_and_overflow();
+            differ |= now ^ mask;
+            overflow |= over;
+        }
+        differ == 0 && !overflow
     }
 }
 
