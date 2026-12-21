@@ -476,3 +476,46 @@ fn a_mooni_offers_no_attack() {
         assert_eq!(attacks, kind == UnitType::BattleSled, "{kind:?}");
     }
 }
+
+/// An Ice Bank is unique to its player (polytopia-sim's ability `unique`), and every build sets every bank to the level
+/// the frozen tiles give (`check_ice_bank_levels` after `Command::Build`); found by the registered special set. With
+/// Trade and 19 Ice tiles, a bank built at (0, 0) starts at level 0 and is not offered again at (2, 0); a 20th Ice tile
+/// leaves it at 0 until a Road is built, which raises it to 1.
+#[test]
+fn an_ice_bank_is_unique_and_every_build_relevels_it() {
+    let mut state = board();
+    know(&mut state, 1, TechnologyType::Roads);
+    know(&mut state, 1, TechnologyType::Trade);
+    // 19 Ice tiles from (0, 3) on, none of them a capital.
+    let tiles: Vec<i32> = (idx(0, 3)..SIZE * SIZE).filter(|&i| i != idx(5, 5)).take(20).collect();
+    for &i in &tiles[..19] {
+        terrain(&mut state, i, TerrainType::Ice);
+    }
+    let bank = |target: i32| Action::Build { target, structure: StructureType::IceBank };
+    assert!(legal(&state).contains(&bank(idx(2, 0))));
+    let mut g = play(state, bank(idx(0, 0)));
+    assert_eq!(g.state.structures[&idx(0, 0)].as_ref().unwrap().level, 0);
+    assert!(!g.legal_actions().contains(&bank(idx(2, 0))), "one Ice Bank per player");
+    terrain(&mut g.state, tiles[19], TerrainType::Ice);
+    assert_eq!(ice_bank_level(&g.state), 1);
+    assert_eq!(g.state.structures[&idx(0, 0)].as_ref().unwrap().level, 0);
+    let g = play(g.state, Action::Build { target: idx(2, 2), structure: StructureType::Road });
+    assert_eq!(g.state.structures[&idx(0, 0)].as_ref().unwrap().level, 1);
+}
+
+/// Polarism takes Aquatism's place in Polaris's tree but unlocks no defence bonus (polytopia-sim's tech data: only
+/// Aquatism's `defence_bonus_unlocks` names water); found by the registered special set. A Polaris unit on water with
+/// Polarism defends at 1.0; a Bardur unit on water with Aquatism at 1.5.
+#[test]
+fn polarism_gives_no_defence_bonus_on_water() {
+    let mut state = board();
+    terrain(&mut state, idx(2, 3), TerrainType::Water);
+    terrain(&mut state, idx(4, 3), TerrainType::Water);
+    know(&mut state, 1, TechnologyType::Polarism);
+    know(&mut state, 2, TechnologyType::Aquatism);
+    unit(&mut state, 1, idx(2, 3), UnitType::Warrior);
+    unit(&mut state, 2, idx(4, 3), UnitType::Warrior);
+    let bonus = |at: i32| polyfish::functions::get_defense_bonus(&state, unit_at(&state, at).unwrap());
+    assert_eq!(bonus(idx(2, 3)), 1.0);
+    assert_eq!(bonus(idx(4, 3)), 1.5);
+}

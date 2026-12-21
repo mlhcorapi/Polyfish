@@ -38,7 +38,7 @@ pub fn generate_unit_action_moves_for_unit(
     }
 
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): clear the Algae on the unit's tile.
-    if super::clear_effect::can_clear_algae(state, unit) {
+    if super::clear_effect::can_clear_effect(state, unit) {
         moves.push(Box::new(ClearEffectMove::new(idx)));
     }
 

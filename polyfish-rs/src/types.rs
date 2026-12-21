@@ -123,20 +123,24 @@ pub enum TechnologyType {
     Recycling = 36,
     Hydrology = 37,
     Diplomacy = 38,
-    // Aquaculture = 39,
+    // Aquaculture = 39 (declared last)
     // FishingSimple = 40,
     Sledding = 41,
     IceFishing = 42,
     // Pascetism = 43,
     Ramming = 44,
-    // AquaBase = 45,
-    // MarineLife = 46,
-    // AquaFishing = 47,
+    // AquaBase = 45, MarineLife = 46, AquaFishing = 47 (declared last)
     Waterways = 48,
     Oceantology = 33, // not in any tribe's tree (the game's Oceanology)
     Synergy = 120,    // not in any tribe's tree
     Rituals = 49,     // Cymanti: replaces Meditation (the game's id; 121 before phase 6)
     Mysticism = 50,   // Cymanti: replaces Philosophy (new in phase 6, so declared last)
+    // Aquarion. Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): the game's ids, new in phase 6, so declared
+    // last (the policy head's technology slots follow declaration order).
+    Aquaculture = 39, // replaces Ramming
+    AquaBase = 45,    // a starting technology
+    MarineLife = 46,  // replaces Sailing
+    AquaFishing = 47, // replaces Fishing
 }
 
 impl From<i32> for TechnologyType {
@@ -318,16 +322,7 @@ pub enum UnitType {
     Raft = 43, // Raft
     Rammership = 44,
     Juggernaut = 45,
-    // MermaidWarrior,
-    // MermaidArcher,
-    // MermaidSwordsman,
-    // MermaidDefender,
-    // MermaidCloak,
-    // MermaidDagger,
-    // Jelly,
-    // Shark,
-    // Siren,
-    // Aquapult,
+    // MermaidWarrior = 46 to Aquapult = 55: declared last
     Boomchi = 56,
     LivingIsland = 57,
     // Ciru = 58,
@@ -335,6 +330,19 @@ pub enum UnitType {
     InsectEgg = 60, // BugEgg
     Moth = 61,
     Larva = 62,
+    // Aquarion. Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): the game's ids, new in phase 6, so declared
+    // last (the policy head's unit slots follow declaration order). The features read each as the unit it replaces
+    // (`ai::features::feature_unit`).
+    MermaidWarrior = 46,
+    MermaidArcher = 47,
+    MermaidSwordsman = 48,
+    MermaidDefender = 49,
+    MermaidCloak = 50,
+    MermaidDagger = 51,
+    Jelly = 52,
+    Shark = 53,
+    Siren = 54,
+    Aquapult = 55,
 }
 
 impl From<i32> for UnitType {
@@ -454,12 +462,14 @@ pub enum SkillType {
     // AutoHeal = 41,
     /// Prevents a unit from becoming a veteran
     Static = 42,
-    // Allows a unit to damage any enemy that moves next to it, as well as when it moves next to an enemy or when it is trained.
-    // Tentacles = 44,
+    /// Allows a unit to damage any enemy that moves next to it, as well as when it moves next to an enemy or when it is
+    /// trained. Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): the Jelly.
+    Tentacles = 44,
     /// Allows a unit to automatically flood any tile it moves onto.
     AutoFlood = 45,
-    // Allows a unit to flood any tile it attacks. Units with this skill can also attack tiles without an enemy unit present.
-    // Drench = 46,
+    /// Allows a unit to flood any tile it attacks. Units with this skill can also attack tiles without an enemy unit
+    /// present. Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): the Aquapult.
+    Drench = 46,
     /// Allows a unit to move on both land and water tiles but slows movement on land.
     Amphibious = 47,
     /// Restricts a unit to only being able to move on water tiles.
@@ -593,6 +603,13 @@ pub enum StructureType {
     Market = 50,
     Embassy = 70,
     ChurchOfConverts = 123,
+    // Aquarion. Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): the game's ids, new in phase 6, so declared
+    // last (the policy head's structure slots follow declaration order). The features read the Aquafarm as a Farm and
+    // the Atoll as a Port; the Canal and Fertilize leave no building (`ai::features::feature_structure`).
+    Aquafarm = 49,
+    Atoll = 51,
+    Canal = 52,
+    Fertilize = 53,
 }
 
 impl From<i32> for StructureType {

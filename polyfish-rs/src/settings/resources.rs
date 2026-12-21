@@ -23,6 +23,8 @@ pub fn harvest_tech(resource: ResourceType, tribe: TribeType) -> TechnologyType 
     match (tribe, tech) {
         (TribeType::Polaris, TechnologyType::Fishing) => TechnologyType::IceFishing,
         (TribeType::Polaris, TechnologyType::Navigation) => TechnologyType::PolarWarfare,
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): Aqua Fishing, in Fishing's place.
+        (TribeType::Aquarion, TechnologyType::Fishing) => TechnologyType::AquaFishing,
         _ => tech,
     }
 }
@@ -81,9 +83,14 @@ pub fn get_resource_setting(resource_type: ResourceType) -> ResourceSetting {
             reward_stars: 8,
             ..Default::default()
         },
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): Aquarion's Aquafarm, from Aquaculture. Before, no
+        // technology unlocked it.
         AquaCrop => ResourceSetting {
-            tech_required: BeyondComprehension,
+            tech_required: Aquaculture,
+            struct_required: Some(StructureType::Aquafarm),
+            visible_required: vec![AquaFishing, Aquaculture],
             reward_pop: 2,
+            tribe_type: Some(TribeType::Aquarion),
             ..Default::default()
         },
     }

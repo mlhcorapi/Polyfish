@@ -149,10 +149,44 @@ static RESOURCE_INDEX: LazyLock<std::collections::HashMap<ResourceType, usize>> 
             .collect()
     });
 
+/// The unit type the features read `unit` as. Rules v123 (Polytopia-Bot plan 11 amendment 3, section 12.8): the
+/// feature width does not change, so each of Aquarion's new units reads as the regular unit it replaces (a Mermaid
+/// Warrior as a Warrior, the Jelly as a Bomber, the Shark as a Rammer, the Siren as a Mind Bender, the Aquapult as a
+/// Catapult). Every other unit reads as itself.
+pub fn feature_unit(unit: UnitType) -> UnitType {
+    use UnitType as U;
+    match unit {
+        U::MermaidWarrior => U::Warrior,
+        U::MermaidArcher => U::Archer,
+        U::MermaidSwordsman => U::Swordsman,
+        U::MermaidDefender => U::Defender,
+        U::MermaidCloak => U::Cloak,
+        U::MermaidDagger => U::Dagger,
+        U::Jelly => U::Bomber,
+        U::Shark => U::Rammership,
+        U::Siren => U::MindBender,
+        U::Aquapult => U::Catapult,
+        other => other,
+    }
+}
+
+/// The structure type the features read `structure` as (plan 11 amendment 3, section 12.8): the Aquafarm as a Farm,
+/// the Atoll as a Port, and the Canal and Fertilize, which leave no building, as none.
+pub fn feature_structure(structure: StructureType) -> StructureType {
+    use StructureType as S;
+    match structure {
+        S::Aquafarm => S::Farm,
+        S::Atoll => S::Port,
+        S::Canal | S::Fertilize => S::None,
+        other => other,
+    }
+}
+
 /// Maps StructureType discriminant to sequential index
 static STRUCTURE_INDEX: LazyLock<std::collections::HashMap<StructureType, usize>> =
     LazyLock::new(|| {
         StructureType::iter()
+            .filter(|&s| feature_structure(s) == s)
             .enumerate()
             .map(|(idx, s)| (s, idx))
             .collect()
@@ -161,6 +195,7 @@ static STRUCTURE_INDEX: LazyLock<std::collections::HashMap<StructureType, usize>
 /// Maps UnitType discriminant to sequential index
 static UNIT_INDEX: LazyLock<std::collections::HashMap<UnitType, usize>> = LazyLock::new(|| {
     UnitType::iter()
+        .filter(|&u| feature_unit(u) == u)
         .enumerate()
         .map(|(idx, u)| (u, idx))
         .collect()
@@ -182,12 +217,12 @@ fn resource_to_channel(resource: ResourceType) -> usize {
 
 #[inline]
 fn structure_to_channel(structure: StructureType) -> usize {
-    CH_STRUCTURE_START + STRUCTURE_INDEX.get(&structure).copied().unwrap_or(0)
+    CH_STRUCTURE_START + STRUCTURE_INDEX.get(&feature_structure(structure)).copied().unwrap_or(0)
 }
 
 #[inline]
 fn unit_to_channel(unit_type: UnitType) -> usize {
-    CH_UNIT_START + UNIT_INDEX.get(&unit_type).copied().unwrap_or(0)
+    CH_UNIT_START + UNIT_INDEX.get(&feature_unit(unit_type)).copied().unwrap_or(0)
 }
 
 // ============================================================================
@@ -559,7 +594,7 @@ pub fn state_to_cpu_features(state: &GameState, perspective: PlayerId) -> Result
             if unit.passenger_type.is_some() {
                 set_feat(&mut data, CH_UNIT_HAS_PASSENGER, x, y, 1.0);
                 if let Some(passenger_type) = unit.passenger_type {
-                    let passenger_norm = passenger_type as i8 as f32 / UNIT_COUNT as f32;
+                    let passenger_norm = feature_unit(passenger_type) as i8 as f32 / UNIT_COUNT as f32;
                     set_feat(&mut data, CH_UNIT_PASSENGER_TYPE, x, y, passenger_norm);
                 }
             }
@@ -839,6 +874,24 @@ mod tests {
         assert!(*village_idx < STRUCTURE_COUNT);
         assert!(*sawmill_idx < STRUCTURE_COUNT);
         assert_ne!(village_idx, sawmill_idx);
+    }
+
+    #[test]
+    fn feature_widths_ignore_the_replacing_types() {
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, section 12.8): the channel counts stay 46 and 35, and every
+        // replacing type reads as the regular one.
+        assert_eq!(UNIT_INDEX.len(), UNIT_COUNT);
+        assert_eq!(STRUCTURE_INDEX.len(), STRUCTURE_COUNT);
+        assert!(UNIT_INDEX.values().all(|&i| i < UNIT_COUNT));
+        assert!(STRUCTURE_INDEX.values().all(|&i| i < STRUCTURE_COUNT));
+        assert_eq!(unit_to_channel(UnitType::MermaidWarrior), unit_to_channel(UnitType::Warrior));
+        assert_eq!(unit_to_channel(UnitType::Jelly), unit_to_channel(UnitType::Bomber));
+        assert_eq!(unit_to_channel(UnitType::Shark), unit_to_channel(UnitType::Rammership));
+        assert_eq!(unit_to_channel(UnitType::Siren), unit_to_channel(UnitType::MindBender));
+        assert_eq!(unit_to_channel(UnitType::Aquapult), unit_to_channel(UnitType::Catapult));
+        assert_eq!(structure_to_channel(StructureType::Aquafarm), structure_to_channel(StructureType::Farm));
+        assert_eq!(structure_to_channel(StructureType::Atoll), structure_to_channel(StructureType::Port));
+        assert_eq!(structure_to_channel(StructureType::Canal), structure_to_channel(StructureType::None));
     }
 
     #[test]

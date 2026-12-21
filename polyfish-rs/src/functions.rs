@@ -191,14 +191,17 @@ pub fn is_resource_visible_to_tribe(
         }
         // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): Polaris's Starfishing comes with Polar Warfare, after
         // Sledding.
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): and Aquarion's after Marine Life, in Sailing's place.
         ResourceType::Starfish => {
             has(TechnologyType::Sailing)
                 || has(TechnologyType::Navigation)
                 || has(TechnologyType::Sledding)
                 || has(TechnologyType::PolarWarfare)
+                || has(TechnologyType::MarineLife)
         }
-        // AquaCrop (Aquarion) - requires FreeDiving (special tribes: plan 11 phase 6)
-        ResourceType::AquaCrop => has(TechnologyType::FreeDiving),
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): Aqua Crop shows to Aquarion from Aqua Fishing (the
+        // Aquafarm comes with Aquaculture, one technology on), and to no other tribe. Before, with Free Diving.
+        ResourceType::AquaCrop => has(TechnologyType::AquaFishing) || has(TechnologyType::Aquaculture),
     }
 }
 
@@ -425,11 +428,10 @@ pub fn get_defense_bonus(state: &GameState, unit: &UnitState) -> f32 {
 
     let bonus = match tile.terrain_type {
         TerrainType::Water | TerrainType::Ocean => {
-            let aquatism = crate::settings::technology::resolve_tech_for_tribe(
-                TechnologyType::Aquatism,
-                tribe.tribe_type,
-            );
-            if crate::settings::technology::has_technology(&tribe.tech_vanilla, aquatism) {
+            // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion's registered set): Aquatism itself, not a
+            // tribe's replacement (polytopia-sim's tech data: Polaris's Polarism unlocks no defence bonus). Before,
+            // Polarism gave Polaris units 1.5 on water.
+            if crate::settings::technology::has_technology(&tribe.tech_vanilla, TechnologyType::Aquatism) {
                 1.5
             } else {
                 1.0

@@ -9,7 +9,8 @@ pub(super) fn starting_unit(tribe: TribeType, owner: PlayerId, coords: Coords) -
         TribeType::Oumaji => UnitType::Rider,
         TribeType::Quetzali => UnitType::Defender,
         TribeType::AiMo => UnitType::MindBender,
-        TribeType::Aquarion => UnitType::Amphibian,
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, decision B): the game's Mermaid Warrior (an Amphibian before).
+        TribeType::Aquarion => UnitType::MermaidWarrior,
         TribeType::Polaris => UnitType::Mooni,
         TribeType::Cymanti => UnitType::Shaman,
         _ => UnitType::Warrior,

@@ -56,10 +56,24 @@ impl Move for SummonMove {
         }
 
         // Costs are handled inside summon_unit if costs=true
-        match summon_unit(state, self.unit_type, self.src_index, true, false) {
-            Ok(res) => Ok(res),
-            Err(e) => Err(e),
+        let res = summon_unit(state, self.unit_type, self.src_index, true, false)?;
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a trained unit with Tentacles hits its neighbours
+        // before the Tentacle tiles are recomputed (polytopia-sim's `do_train`, from version 105).
+        if crate::actions::tentacles::has_tentacles(self.unit_type) && state.settings.version >= 105 {
+            let slot = state.tribes.get(&pov_id).map_or(0, |t| t.units.len().saturating_sub(1));
+            let hits = crate::actions::units::stomp_area(state, pov_id, slot, self.src_index, false);
+            let tiles = crate::actions::tentacles::update_tentacles(state);
+            let undo = res.undo;
+            return Ok(MoveResult {
+                undo: Box::new(move |s| {
+                    tiles(s);
+                    hits(s);
+                    undo(s);
+                }),
+                rewards: res.rewards,
+            });
         }
+        Ok(res)
     }
 
     fn describe(&self, _state: &GameState) -> String {
@@ -96,9 +110,12 @@ pub fn generate_summon_moves(state: &GameState, moves: &mut Vec<Box<dyn Move>>) 
     // Find all spawnable unit types unlocked by researched techs
     let mut spawnables = Vec::new();
 
-    // Always include Warrior (base unit) if affordable
+    // Always include Warrior (base unit) if affordable. Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): not
+    // for a tribe whose Warrior is replaced (Aquarion's Mermaid Warrior comes from Basic's special units).
     let warrior_settings = get_unit_setting(UnitType::Warrior);
-    if tribe.stars >= warrior_settings.cost {
+    if tribe.stars >= warrior_settings.cost
+        && !crate::settings::technology::is_unit_replaced_for_tribe(UnitType::Warrior, tribe.tribe_type)
+    {
         spawnables.push(UnitType::Warrior);
     } else {
         // Debug: print if Warrior is not affordable but we are generating moves

@@ -442,6 +442,8 @@ fn generate_econ_moves(state: &GameState, occupied: &OccupiedTiles, moves: &mut 
 
     // Generate build moves
     crate::moves::build::generate_build_moves_with_occupancy(state, occupied, moves);
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): the Canal, under the player's units.
+    crate::moves::build::generate_canal_moves(state, moves);
 
     // Generate forest moves (Clear/Grow/Burn)
     crate::moves::abilities::forest::generate_forest_moves(state, moves);
@@ -784,14 +786,18 @@ fn path_step_cost(state: &GameState, unit: &UnitState, aquatic: bool, fly: bool,
     // Rules v123 (Polytopia-Bot plan 11, row D5): a peace partner's Port serves as the mover's own.
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): a Port on frozen water (Ice) is plain ice, as polytopia-sim's
     // port checks ask for water.
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a Port on flooded land or Algae counts as on water
+    // (polytopia-sim's `will_embark_onto` reads wetland as water).
     let own_port = get_structure_type_at(state, to) == Some(StructureType::Port)
-        && matches!(tile.terrain_type, TerrainType::Water | TerrainType::Ocean)
+        && tile.is_water_terrain()
         && crate::functions::port_serves(state, tile.owner, unit.owner);
     if !aquatic && !fly && own_port {
         return 1000;
     }
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion's registered set): Creep does not pass the zone of
+    // control here either (polytopia-sim's movement cost checks it before Creep, as `is_terminal` does), so a
+    // Centipede's path goes round it. Before, Creep ignored it in the path.
     let ignores_zoc = settings.skills.contains(&SkillType::Infiltrate)
-        || creep
         || settings.skills.contains(&SkillType::Sneak)
         || unit.effects.contains(&UnitEffect::Invisible);
     if !ignores_zoc && is_adjacent_to_enemy(state, to, unit.owner, None) {
@@ -827,7 +833,8 @@ fn path_step_cost(state: &GameState, unit: &UnitState, aquatic: bool, fly: bool,
         return 5;
     }
     if matches!(tile.terrain_type, TerrainType::Mountain | TerrainType::Forest)
-        || (tile.is_flooded() && settings.skills.contains(&SkillType::Water))
+        || (tile.is_flooded()
+            && (settings.skills.contains(&SkillType::Water) || settings.skills.contains(&SkillType::Carry)))
     {
         return 1000;
     }
@@ -999,8 +1006,10 @@ fn is_terminal(
     // Rules v123 (Polytopia-Bot plan 11, row D5): a peace partner's Port serves as the mover's own.
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): a Port on frozen water (Ice) is plain ice, as polytopia-sim's
     // port checks ask for water.
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a Port on flooded land or Algae counts as on water
+    // (polytopia-sim's `will_embark_onto` reads wetland as water).
     let is_port = get_structure_type_at(state, tile_idx) == Some(StructureType::Port)
-        && matches!(tile.terrain_type, TerrainType::Water | TerrainType::Ocean)
+        && tile.is_water_terrain()
         && crate::functions::port_serves(state, tile.owner, unit.owner);
 
     // "Most land units moving into a Port... unable to perform actions... applied to land units"
@@ -1054,7 +1063,9 @@ fn is_terminal(
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): a water-bound unit (Water skill: the Raychi, ships)
     // stops on any tile that is not water or ocean, flooded land and cities included (polytopia-sim's movement cost:
     // a swimmer on dry land, and a water-bound unit on flooded land, is blocked).
-    if settings.skills.contains(&SkillType::Water)
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): every boat (Carry) is water-bound too, as polytopia-sim's
+    // ships have the Water ability, so a boat that enters flooded land stops there.
+    if (settings.skills.contains(&SkillType::Water) || is_naval_unit(unit.unit_type))
         && !matches!(tile.terrain_type, TerrainType::Water | TerrainType::Ocean)
     {
         return true;
@@ -1082,22 +1093,22 @@ fn is_terminal(
         return true;
     }
 
-    if !tile.is_flooded() {
-        match tile.terrain_type {
-            TerrainType::Forest => {
-                let has_creep = settings.skills.contains(&SkillType::Creep);
-                let has_usable_road = is_roadpath_and_usable(state, unit, tile_idx);
-                // Forest blocks unless Creep or Road
-                if !has_creep && !has_usable_road {
-                    return true;
-                }
-            }
-            TerrainType::Mountain => {
-                // Mountain blocks movement (Creep no longer overcomes this penalty)
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a forest stops the move flooded or not (polytopia-sim's
+    // `finish_step` reads the terrain only). Before, a flooded forest did not.
+    match tile.terrain_type {
+        TerrainType::Forest => {
+            let has_creep = settings.skills.contains(&SkillType::Creep);
+            let has_usable_road = is_roadpath_and_usable(state, unit, tile_idx);
+            // Forest blocks unless Creep or Road
+            if !has_creep && !has_usable_road {
                 return true;
             }
-            _ => {}
         }
+        TerrainType::Mountain => {
+            // Mountain blocks movement (Creep no longer overcomes this penalty)
+            return true;
+        }
+        _ => {}
     }
 
     false
@@ -1208,10 +1219,18 @@ fn generate_attack_moves(
         }
 
         let range = get_unit_setting(unit.unit_type).range;
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a Drench unit (the Aquapult, from version 105) can
+        // attack every explored tile in range that can flood, whatever stands on it (polytopia-sim's `attack_options`).
+        let drench =
+            state.settings.version > 104 && crate::functions::has_skill(unit, SkillType::Drench);
 
         // Check all tiles in range
         for target_idx in adjacent_indices(state.settings.size, from_idx, range) {
             if !explored(target_idx) {
+                continue;
+            }
+            if drench && crate::actions::flood::floodable(state, target_idx) {
+                moves.push(Box::new(AttackMove::new(from_idx, target_idx)));
                 continue;
             }
             if let Some(enemy) = occupied.enemy_at(state, target_idx, unit.owner) {
@@ -1260,9 +1279,12 @@ fn is_steppable(
 
     // SkillType::Water units can only move on water/ocean/flooded tiles, and (Rules v123, Polytopia-Bot plan 11
     // amendment 3, Cymanti) onto a city or village, as polytopia-sim's `terrain_accessible` lets any unit.
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion's registered set): and onto any tile with Algae, Ice
+    // included, since polytopia-sim's wetland is a Flooded or Algae effect whatever the terrain.
     if settings.skills.contains(&SkillType::Water) {
         let is_water_like = matches!(terrain, TerrainType::Water | TerrainType::Ocean)
             || tile.is_flooded()
+            || tile.is_algae()
             || get_structure_type_at(state, idx) == Some(StructureType::Village);
         if !is_water_like {
             return false;
@@ -1379,17 +1401,9 @@ fn is_navigationable_terrain(
             let s = crate::settings::technology::technology_setting(t.tech_type);
             s.unlocks_terrain == Some(TerrainType::Mountain)
         }),
-        _ => {
-            // If not water/mountain, it's walkable land unless it's flooded.
-            // Flooded land is treated like water.
-            if tile.is_flooded() {
-                return tribe.tech_vanilla.iter().any(|t| {
-                    let s = crate::settings::technology::technology_setting(t.tech_type);
-                    s.unlocks_terrain == Some(TerrainType::Water)
-                });
-            }
-            true
-        }
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): flooded land is land every unit may enter (wetland is
+        // unlocked from the start, polytopia-sim's `terrain_accessible`). Before, it needed water movement.
+        _ => true,
     }
 }
 

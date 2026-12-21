@@ -10,7 +10,7 @@ use crate::functions::{
 use crate::settings::structures::get_structure_setting;
 use crate::states::{GameState, StructureState};
 use crate::types::{
-    CityRewardType, RuinsRewardType, StructureType, TechnologyType, TerrainType, TribeType,
+    ResourceType, RuinsRewardType, StructureType, TechnologyType, TerrainType, TribeType,
     UnitType,
 };
 
@@ -67,6 +67,7 @@ pub fn create_structure(
 
     // Update connections if Road or Port. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): every route opener
     // too (an Outpost or a Mycelium, as polytopia-sim's `build_improvement` and `destroy_improvement` update routes).
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): and the Atoll.
     if matches!(
         structure_type,
         StructureType::Road
@@ -74,6 +75,7 @@ pub fn create_structure(
             | StructureType::Bridge
             | StructureType::Outpost
             | StructureType::Mycelium
+            | StructureType::Atoll
     ) {
         undos.push(crate::actions::connection::update_capital_connections(
             state, pov_id,
@@ -84,7 +86,9 @@ pub fn create_structure(
     // The recompute credits the owner of the city holding the tile, so credit
     // that player here rather than whoever is to move (#40).
     let score_gain = structure_score;
-    if score_gain > 0 {
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, found by the registered special set): the Ice Bank is unique too
+    // (polytopia-sim's ability `unique`), so its builder records it, scoring nothing.
+    if score_gain > 0 || structure_type == StructureType::IceBank {
         // Undo removes the entry only if this build added it: a second temple must
         // not erase the first (mlhcorapi fork: fix for undo losing a temple).
         let newly_recorded = state
@@ -98,6 +102,8 @@ pub fn create_structure(
                 }
             }));
         }
+    }
+    if score_gain > 0 {
         if let Some(score_owner) = structure_score_owner(state, idx) {
             if let Some(tribe) = state.tribes.get_mut(&score_owner) {
                 tribe.score += score_gain;
@@ -194,6 +200,7 @@ pub fn destroy_structure(state: &mut GameState, idx: i32) -> UndoCallback {
 
     // Update connections if Road or Port. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): every route opener
     // too (an Outpost or a Mycelium, as polytopia-sim's `build_improvement` and `destroy_improvement` update routes).
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): and the Atoll.
     if matches!(
         structure.structure_type,
         StructureType::Road
@@ -201,6 +208,7 @@ pub fn destroy_structure(state: &mut GameState, idx: i32) -> UndoCallback {
             | StructureType::Bridge
             | StructureType::Outpost
             | StructureType::Mycelium
+            | StructureType::Atoll
     ) {
         undos.push(crate::actions::connection::update_capital_connections(
             state, pov_id,
@@ -467,8 +475,26 @@ pub fn build_structure(
         undos.push(spend_stars(state, cost));
     }
 
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, found by the registered special set): every build ends with the
+    // Ice Banks' level check (polytopia-sim's `Command::Build`), so a new Ice Bank takes the live level at once.
     if structure_type == StructureType::Algae {
         undos.push(build_algae(state, idx));
+        undos.push(crate::actions::freeze::check_ice_bank_levels(state));
+        return chain_undos(undos);
+    }
+    if structure_type == StructureType::Canal {
+        undos.push(build_canal(state, idx));
+        undos.push(sync_sanctuaries_around(state, idx));
+        undos.push(crate::actions::freeze::check_ice_bank_levels(state));
+        return chain_undos(undos);
+    }
+    if structure_type == StructureType::Fertilize {
+        undos.push(crate::actions::resource::consume_resource(
+            state,
+            idx,
+            Some(crate::types::ResourceType::Crop),
+        ));
+        undos.push(crate::actions::freeze::check_ice_bank_levels(state));
         return chain_undos(undos);
     }
 
@@ -481,6 +507,7 @@ pub fn build_structure(
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): the build's surrounding-area check levels the Sanctuaries
     // on and around the tile (polytopia-sim's `build_level_ups`).
     undos.push(sync_sanctuaries_around(state, idx));
+    undos.push(crate::actions::freeze::check_ice_bank_levels(state));
 
     chain_undos(undos)
 }
@@ -509,6 +536,18 @@ pub fn build_algae(state: &mut GameState, idx: i32) -> UndoCallback {
     }
     let pov_id = state.settings.current_player_turn_id;
     undos.push(crate::actions::connection::update_capital_connections(state, pov_id));
+    chain_undos(undos)
+}
+
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): the Canal, a Manual, Discrete build with the Flood ability
+/// (polytopia-sim's `build_improvement`): no building is stored; the flood-tile action floods the tile (updating the
+/// builder's connections and giving the unit there the bubble step), then the unit that dug it is spent.
+pub fn build_canal(state: &mut GameState, idx: i32) -> UndoCallback {
+    let pov_id = state.settings.current_player_turn_id;
+    let mut undos = vec![crate::actions::flood::flood_tile_action(state, pov_id, idx)];
+    if let Some((owner, slot)) = crate::actions::flood::unit_slot(state, idx) {
+        undos.push(crate::actions::units::end_unit_turn(state, owner, slot));
+    }
     chain_undos(undos)
 }
 
@@ -573,6 +612,190 @@ fn score_ruin_passenger(state: &mut GameState, owner: crate::states::PlayerId, p
             t.score -= gain;
         }
     })
+}
+
+/// Whether `player`'s examination of the ruin at `idx` founds a Lost City (polytopia-sim's `ruins_reward` and
+/// `valid_lost_city_location`, rules v123): above version 119, a tribe with the Flooded ability (Aquarion), and an
+/// unowned Ocean tile off the map's edge with no city, village or other ruin within two tiles.
+fn lost_city_due(state: &GameState, player: crate::PlayerId, idx: i32) -> bool {
+    let size = state.settings.size;
+    let (x, y) = (idx % size, idx / size);
+    state.settings.version > 119
+        && crate::actions::flood::has_flooded_ability(state, player)
+        && x > 0
+        && y > 0
+        && x < size - 1
+        && y < size - 1
+        && state.tiles.get(&idx).is_some_and(|t| t.owner == 0 && t.terrain_type == TerrainType::Ocean)
+        && get_adjacent_indices(state, idx, 2).into_iter().all(|n| {
+            !matches!(get_structure_at(state, n).map(|s| s.structure_type), Some(StructureType::Village | StructureType::Ruin))
+        })
+}
+
+/// The Lost City (polytopia-sim's `found_lost_city`, rules v123): the four tiles beside the ruin (not the diagonals)
+/// turn to shallow water unless they are ice, the ruin's tile becomes a flooded field with a village that `player`
+/// captures at once (after the resources round it are drawn, [`lost_city_resources`]), and the examiner takes it as its
+/// home unless it is Independent. Before, a random level 3 city with walls on the ocean.
+fn found_lost_city(state: &mut GameState, player: crate::PlayerId, idx: i32) -> UndoCallback {
+    let size = state.settings.size;
+    let (x, y) = (idx % size, idx / size);
+    let mut undos: Vec<UndoCallback> = Vec::new();
+    for (dx, dy) in [(-1, 0), (0, -1), (0, 1), (1, 0)] {
+        let (nx, ny) = (x + dx, y + dy);
+        if nx < 0 || ny < 0 || nx >= size || ny >= size {
+            continue;
+        }
+        let n = ny * size + nx;
+        if let Some(t) = state.tiles.get_mut(&n)
+            && t.terrain_type != TerrainType::Ice
+        {
+            let old = std::mem::replace(&mut t.terrain_type, TerrainType::Water);
+            undos.push(Box::new(move |s: &mut GameState| {
+                if let Some(t) = s.tiles.get_mut(&n) {
+                    t.terrain_type = old;
+                }
+            }));
+        }
+    }
+    if let Some(t) = state.tiles.get_mut(&idx) {
+        let (terrain, effects) = (t.terrain_type, t.effects.clone());
+        t.terrain_type = TerrainType::Field;
+        t.effects.insert(crate::TileEffect::Flooded);
+        undos.push(Box::new(move |s: &mut GameState| {
+            if let Some(t) = s.tiles.get_mut(&idx) {
+                t.terrain_type = terrain;
+                t.effects = effects;
+            }
+        }));
+    }
+    let old_structure = state.structures.insert(
+        idx,
+        Some(StructureState { structure_type: StructureType::Village, level: 0, founded: 0 }),
+    );
+    undos.push(Box::new(move |s: &mut GameState| match old_structure.clone() {
+        Some(old) => {
+            s.structures.insert(idx, old);
+        }
+        None => {
+            s.structures.shift_remove(&idx);
+        }
+    }));
+    undos.push(lost_city_resources(state, player, idx));
+    if let Ok(undo) = crate::actions::city::capture_city(state, idx) {
+        undos.push(undo);
+    }
+    if let Some(unit) = state.tribes.get_mut(&player).and_then(|t| t.units.iter_mut().find(|u| u.coords.idx == idx))
+        && !crate::settings::units::has_skill(unit.unit_type, crate::types::SkillType::Independent)
+    {
+        let old = unit.home_coords;
+        unit.home_coords = Some(crate::coords::Coords::from_index(idx, size));
+        undos.push(Box::new(move |s: &mut GameState| {
+            if let Some(u) = s.tribes.get_mut(&player).and_then(|t| t.units.iter_mut().find(|u| u.coords.idx == idx)) {
+                u.home_coords = old;
+            }
+        }));
+    }
+    chain_undos(undos)
+}
+
+/// The game's resource odds for a tribe's land, by resource id (polytopia-sim's `tribe_continent_modifiers`: a
+/// continent's defaults, Aqua Crop 0.3 for every tribe, each scaled by the tribe's `resource_modifier`).
+fn tribe_resource_odds(tribe: TribeType) -> [f32; 10] {
+    // none, game, crop, fish, whale, metal, fruit, spores, starfish, aqua crop
+    let mut odds = [0.0, 0.5, 0.5, 0.5, 0.0, f32::from_bits(0x3f4c_cccd), 0.5, 0.0, 0.0, f32::from_bits(0x3e99_999a)];
+    let scale: &[(usize, f32)] = match tribe {
+        TribeType::AiMo => &[(2, 0.1)],
+        TribeType::Aquarion => &[(9, 1.5), (2, 0.5)],
+        TribeType::Bardur => &[(2, 0.0)],
+        TribeType::Elyrion => &[(2, 1.5)],
+        TribeType::Imperius => &[(6, 2.0), (1, 0.5)],
+        TribeType::Kickoo => &[(3, 1.5)],
+        TribeType::Oumaji => &[(1, 0.2)],
+        TribeType::Quetzali => &[(2, 0.1), (6, 2.0)],
+        TribeType::Vengir => &[(3, 0.1), (6, 0.1), (1, 0.1), (5, 2.0)],
+        TribeType::XinXi => &[(5, 1.5)],
+        TribeType::Yadakk => &[(6, 1.5)],
+        TribeType::Zebasi => &[(6, 0.5)],
+        TribeType::Cymanti => &[(2, 0.0), (7, 0.3)],
+        _ => &[],
+    };
+    for &(kind, value) in scale {
+        odds[kind] = value * if odds[kind] > 0.0 { odds[kind] } else { 1.0 };
+    }
+    odds
+}
+
+/// The Lost City's resources (polytopia-sim's `found_lost_city`, rules v123): each free tile within 1 of the new city,
+/// then each free tile at distance 2 whose seeded hash of `(x, y)` is at most 1/3, gets a resource drawn as the game's
+/// generator draws one (`add_resource`, keyed by the game's seed, with the player's tribe odds): every resource whose
+/// hash of `(x, y, id)` is within its odds and whose terrain fits is eligible, and the hash of `(x, y, 10)` picks one.
+/// A free tile has no resource, no building but a road, and no owner. No random draws are spent.
+fn lost_city_resources(state: &mut GameState, player: crate::PlayerId, idx: i32) -> UndoCallback {
+    const UNIT: f32 = 1.0 / 4_294_967_296.0;
+    let size = state.settings.size;
+    let seed = state.settings.seed as u32;
+    let hash = |words: &[i32]| crate::hash::get_hash(seed, words) as f32 * UNIT;
+    let Some(tribe) = state.tribes.get(&player).map(|t| t.tribe_type) else {
+        return Box::new(|_| {});
+    };
+    let odds = tribe_resource_odds(tribe);
+    let (cx, cy) = (idx % size, idx / size);
+    let mut added = Vec::new();
+    for ring in 1..=2 {
+        let share = if ring == 1 { 1.0 } else { 1.0 / 3.0 };
+        for x in cx - ring..=cx + ring {
+            for y in cy - ring..=cy + ring {
+                if x < 0 || y < 0 || x >= size || y >= size || (x - cx).abs().max((y - cy).abs()) != ring {
+                    continue;
+                }
+                let i = y * size + x;
+                let Some(tile) = state.tiles.get(&i) else { continue };
+                let built = get_structure_at(state, i).is_some_and(|s| s.structure_type != StructureType::Road);
+                if hash(&[x, y]) > share || state.resources.get(&i).is_some() || built || tile.owner != 0 {
+                    continue;
+                }
+                let terrain = tile.terrain_type;
+                let eligible: Vec<ResourceType> = (0..10)
+                    .filter(|&k| odds[k] != 0.0 && hash(&[x, y, k as i32]) <= odds[k])
+                    .filter_map(|k| {
+                        let (kind, fits) = match k {
+                            1 => (ResourceType::Game, terrain == TerrainType::Forest),
+                            2 => (ResourceType::Crop, terrain == TerrainType::Field),
+                            3 => (ResourceType::Fish, matches!(terrain, TerrainType::Water | TerrainType::Ocean)),
+                            5 => (ResourceType::Metal, terrain == TerrainType::Mountain),
+                            6 => (ResourceType::Fruit, terrain == TerrainType::Field),
+                            7 => (ResourceType::Spores, matches!(terrain, TerrainType::Field | TerrainType::Forest)),
+                            9 => (ResourceType::AquaCrop, matches!(terrain, TerrainType::Water | TerrainType::Ocean)),
+                            // the whale (odds 0 for every tribe) and the starfish (no odds) are never drawn
+                            _ => return None,
+                        };
+                        fits.then_some(kind)
+                    })
+                    .collect();
+                if eligible.is_empty() {
+                    continue;
+                }
+                let pick = crate::hash::get_hash(seed, &[x, y, 10]) % eligible.len() as u32;
+                state.resources.insert(i, Some(crate::states::ResourceState { resource_type: eligible[pick as usize] }));
+                added.push(i);
+            }
+        }
+    }
+    Box::new(move |s: &mut GameState| {
+        for i in added.iter().rev() {
+            s.resources.shift_remove(i);
+        }
+    })
+}
+
+/// The ruin's veteran ship for `tribe` and the veteran Warrior it carries: polytopia-sim's battleship reward (rules v123,
+/// Polytopia-Bot plan 11 amendment 3): the tribe's Rammer (Aquarion's Shark, Cymanti's Boomchi), with the tribe's Warrior
+/// aboard only if that ship can carry.
+fn ruin_ship(tribe: TribeType) -> (UnitType, Option<UnitType>) {
+    let ship = crate::settings::technology::tribe_unit(UnitType::Rammership, tribe);
+    let carries = crate::settings::units::get_unit_setting(ship).skills.contains(&crate::types::SkillType::Carry);
+    let passenger = carries.then(|| crate::settings::technology::tribe_unit(UnitType::Warrior, tribe));
+    (ship, passenger)
 }
 
 pub fn capture_ruin(
@@ -667,33 +890,28 @@ pub fn capture_ruin(
                 undos.push(discover_tiles(state, pov_id, None, Some(revealed)));
             }
             RuinsRewardType::Swordsman => {
+                let tribe_type = state.tribes.get(&pov_id).map(|t| t.tribe_type).unwrap_or_default();
                 if is_water {
                     // Veteran Rammer
-                    if let Ok(res) = crate::actions::units::summon_unit(
-                        state,
-                        UnitType::Rammership,
-                        tile_idx,
-                        false,
-                        false,
-                    ) {
+                    let (ship, passenger) = ruin_ship(tribe_type);
+                    if let Ok(res) =
+                        crate::actions::units::summon_unit(state, ship, tile_idx, false, false)
+                    {
                         undos.push(res.undo);
                         if let Some(u) = crate::functions::get_unit_at_mut(state, tile_idx) {
                             u.veteran = true;
                             u.health = crate::functions::get_unit_max_health(u);
-                            u.passenger_type = Some(UnitType::Warrior);
+                            if passenger.is_some() {
+                                u.passenger_type = passenger;
+                            }
                         }
-                        undos.push(score_ruin_passenger(state, pov_id, UnitType::Warrior));
+                        if let Some(p) = passenger {
+                            undos.push(score_ruin_passenger(state, pov_id, p));
+                        }
                     }
                 } else {
-                    let unit_type = if let Some(t) = state.tribes.get(&pov_id) {
-                        if t.tribe_type == TribeType::Cymanti {
-                            UnitType::Mantis
-                        } else {
-                            UnitType::Swordsman
-                        }
-                    } else {
-                        UnitType::Swordsman
-                    };
+                    let unit_type =
+                        crate::settings::technology::tribe_unit(UnitType::Swordsman, tribe_type);
                     if let Ok(res) =
                         crate::actions::units::summon_unit(state, unit_type, tile_idx, false, false)
                     {
@@ -706,45 +924,19 @@ pub fn capture_ruin(
                 }
             }
             RuinsRewardType::City => {
-                // Aquarion Lost City
-                let territory =
-                    crate::functions::get_square_indices(tile_idx, 1, state.settings.size);
-                let city = crate::states::CityState {
-                    idx: tile_idx,
-                    name: "Lost City".into(),
-                    population: 0,
-                    progress: 0,
-                    border_size: 1,
-                    connected_to_capital: false,
-                    level: 3,
-                    production: 3,
-                    owner: pov_id,
-                    rewards: vec![CityRewardType::CityWall],
-                    _territory: territory.clone(),
-                    riot: false,
-                };
-                let city_score = crate::score::get_city_transfer_score(&city);
-                if let Some(tribe) = state.tribes.get_mut(&pov_id) {
-                    tribe.score += city_score;
-                    tribe.cities.push(city.clone());
-
-                    undos.push(Box::new(move |st: &mut GameState| {
-                        if let Some(t) = st.tribes.get_mut(&pov_id) {
-                            t.score -= city_score;
-                            t.cities.pop();
-                        }
-                    }));
-                }
-                undos.push(crate::actions::city::claim_territory(
-                    state, &territory, tile_idx, true,
-                ));
-                undos.push(crate::actions::connection::update_capital_connections(
-                    state, pov_id,
-                ));
+                // Aquarion Lost City. Rules v123 (Polytopia-Bot plan 11 amendment 3): polytopia-sim's.
+                undos.push(found_lost_city(state, pov_id, tile_idx));
             }
             _ => {}
         }
 
+        return chain_undos(undos);
+    }
+
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a ruin on open ocean gives a tribe with the Flooded
+    // ability a Lost City, before any draw (polytopia-sim's `ruins_reward`, above version 119).
+    if lost_city_due(state, pov_id, tile_idx) {
+        undos.push(found_lost_city(state, pov_id, tile_idx));
         return chain_undos(undos);
     }
 
@@ -839,8 +1031,10 @@ pub fn capture_ruin(
     }
 
     // 5. Units (Veteran Swordsman or Rammer)
+    let ruin_tribe = state.tribes.get(&pov_id).map(|t| t.tribe_type).unwrap_or_default();
     if is_water {
         // Veteran Rammer (carrying Warrior)
+        let (ship, passenger) = ruin_ship(ruin_tribe);
         possible_rewards.push(Box::new(move |s: &mut GameState| -> UndoCallback {
             let mut undos = Vec::new();
             if s.settings._verbose {
@@ -848,13 +1042,7 @@ pub fn capture_ruin(
                     .push("Ruin reward: Veteran Rammer (Warrior)! ⛵".to_string());
             }
 
-            match crate::actions::units::summon_unit(
-                s,
-                UnitType::Rammership,
-                tile_idx,
-                false,
-                false,
-            ) {
+            match crate::actions::units::summon_unit(s, ship, tile_idx, false, false) {
                 Ok(res) => {
                     undos.push(res.undo);
                     // Make veteran and add passenger
@@ -865,7 +1053,9 @@ pub fn capture_ruin(
 
                         u.veteran = true;
                         u.health = crate::functions::get_unit_max_health(u);
-                        u.passenger_type = Some(UnitType::Warrior);
+                        if passenger.is_some() {
+                            u.passenger_type = passenger;
+                        }
 
                         undos.push(Box::new(move |st: &mut GameState| {
                             if let Some(u) = crate::functions::get_unit_at_mut(st, tile_idx) {
@@ -874,7 +1064,9 @@ pub fn capture_ruin(
                                 u.passenger_type = old_pass;
                             }
                         }) as UndoCallback);
-                        undos.push(score_ruin_passenger(s, pov_id, UnitType::Warrior));
+                        if let Some(p) = passenger {
+                            undos.push(score_ruin_passenger(s, pov_id, p));
+                        }
                     }
                 }
                 Err(_) => {}
@@ -883,15 +1075,7 @@ pub fn capture_ruin(
         }) as RuinRewardFn);
     } else {
         // Veteran Swordsman
-        let unit_type = if let Some(t) = state.tribes.get(&pov_id) {
-            if t.tribe_type == TribeType::Cymanti {
-                UnitType::Mantis
-            } else {
-                UnitType::Swordsman
-            }
-        } else {
-            UnitType::Swordsman
-        };
+        let unit_type = crate::settings::technology::tribe_unit(UnitType::Swordsman, ruin_tribe);
 
         possible_rewards.push(Box::new(move |s: &mut GameState| -> UndoCallback {
             let mut undos = Vec::new();
@@ -919,92 +1103,6 @@ pub fn capture_ruin(
                 }
                 Err(_) => {}
             }
-            chain_undos(undos)
-        }) as RuinRewardFn);
-    }
-
-    // 6. Lost City (Aquarion on Ocean)
-    let is_aquarion = state
-        .tribes
-        .get(&pov_id)
-        .map_or(false, |t| t.tribe_type == TribeType::Aquarion);
-    let is_ocean = ruin_tile.terrain_type == TerrainType::Ocean;
-
-    if is_aquarion && is_ocean {
-        possible_rewards.push(Box::new(move |s: &mut GameState| -> UndoCallback {
-            let mut undos = Vec::new();
-            if s.settings._verbose {
-                s._messages.push("Ruin reward: LOST CITY! 🏛️".to_string());
-            }
-
-            // Spawn level 3 city
-            // 1. Create territory
-            let territory = crate::functions::get_square_indices(tile_idx, 1, s.settings.size);
-
-            // 2. Resolve name
-            let city_name = "Lost City".to_string();
-
-            let city = crate::states::CityState {
-                idx: tile_idx,
-                name: city_name.into(),
-                population: 0,
-                progress: 0,
-                border_size: 1,
-                connected_to_capital: false,
-                level: 3,
-                production: 3,
-                owner: pov_id,
-                rewards: vec![CityRewardType::CityWall], // Grant City Walls
-                _territory: territory.clone(),
-                riot: false,
-            };
-
-            // 3. Add to tribe
-            let city_score = crate::score::get_city_transfer_score(&city);
-            if let Some(tribe) = s.tribes.get_mut(&pov_id) {
-                tribe.cities.push(city.clone());
-                tribe.score += city_score;
-                undos.push(Box::new(move |st: &mut GameState| {
-                    if let Some(t) = st.tribes.get_mut(&pov_id) {
-                        t.cities.pop();
-                        t.score -= city_score;
-                    }
-                }) as UndoCallback);
-            }
-
-            // Tile ownership (and its 20 points) is transferred by the
-            // `claim_territory` call in step 6.
-
-            // 5. 4 adjacent shallow water tiles
-            let adj = crate::functions::get_adjacent_indices(s, tile_idx, 1);
-            let mut water_changed = 0;
-            for n_idx in adj {
-                if water_changed >= 4 {
-                    break;
-                }
-                if let Some(tile) = s.tiles.get_mut(&n_idx) {
-                    if tile.terrain_type == TerrainType::Ocean {
-                        tile.terrain_type = TerrainType::Water; // Shallow
-                        undos.push(Box::new(move |st: &mut GameState| {
-                            if let Some(t) = st.tiles.get_mut(&n_idx) {
-                                t.terrain_type = TerrainType::Ocean;
-                            }
-                        }) as UndoCallback);
-                        water_changed += 1;
-                    }
-                }
-            }
-
-            // 6. Claim territory
-            undos.push(crate::actions::city::claim_territory(
-                s, &territory, tile_idx, true,
-            ));
-
-            // 7. Refresh connections
-            undos.push(crate::actions::connection::update_capital_connections(
-                s, pov_id,
-            ));
-
             chain_undos(undos)
         }) as RuinRewardFn);
     }

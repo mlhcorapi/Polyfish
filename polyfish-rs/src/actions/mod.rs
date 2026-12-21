@@ -6,6 +6,8 @@ pub mod city;
 pub mod connection;
 pub mod diplomacy;
 pub mod discovery;
+pub mod flood;
+pub mod tentacles;
 pub mod freeze;
 pub mod resource;
 pub mod structure;
@@ -477,7 +479,17 @@ fn thaw_units(state: &mut GameState, player: PlayerId) -> UndoCallback {
     let frozen: Vec<usize> = state.tribes.get(&player).map_or(Vec::new(), |t| {
         t.units.iter().enumerate().filter(|(_, u)| u.effects.contains(&UnitEffect::Frozen)).map(|(i, _)| i).collect()
     });
-    chain_undos(frozen.into_iter().map(|i| try_remove_effect(state, player, i, UnitEffect::Frozen)).collect())
+    let tentacles = state.tribes.get(&player).is_some_and(|t| {
+        frozen.iter().any(|&i| t.units.get(i).is_some_and(|u| tentacles::has_tentacles(u.unit_type)))
+    });
+    let mut undos: Vec<UndoCallback> =
+        frozen.into_iter().map(|i| try_remove_effect(state, player, i, UnitEffect::Frozen)).collect();
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a thawed unit with Tentacles takes its tiles again
+    // (polytopia-sim's end of turn).
+    if tentacles {
+        undos.push(tentacles::update_tentacles(state));
+    }
+    chain_undos(undos)
 }
 
 /// Process effects at the start of a player's turn
@@ -848,6 +860,13 @@ pub fn process_end_turn_effects(state: &mut GameState, _player_id: PlayerId) -> 
                     }
                 }
                 undos.push(crate::actions::structure::destroy_structure(
+                    state, tile_index,
+                ));
+                // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion's registered set): the neighbour-given levels
+                // are stored, as after a Destroy (polytopia-sim's `do_destroy` ends with the surrounding-area check, so a
+                // Clathrus next to a decomposed Fungi drops at once). Before, they waited for the next build.
+                undos.push(crate::actions::structure::sync_production_levels(state));
+                undos.push(crate::actions::structure::sync_sanctuaries_around(
                     state, tile_index,
                 ));
             }

@@ -162,6 +162,11 @@ pub fn freeze_unit(state: &mut GameState, player: PlayerId, idx: i32) -> UndoCal
             }
         }));
     }
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a frozen unit with Tentacles lets go of its tiles
+    // (polytopia-sim's `freeze_unit`).
+    if state.tribes.get(&owner).and_then(|t| t.units.get(slot)).is_some_and(|u| crate::actions::tentacles::has_tentacles(u.unit_type)) {
+        undos.push(crate::actions::tentacles::update_tentacles(state));
+    }
     if let Some(tribe) = state.tribes.get_mut(&player) {
         let old = std::mem::replace(&mut tribe.attacked_this_turn, true);
         undos.push(Box::new(move |s| {

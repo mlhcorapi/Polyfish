@@ -38,9 +38,12 @@ pub fn get_task_setting(task_type: TaskType) -> TaskSetting {
             tech_type: None,
             structure_type: StructureType::ParkOfFortune,
         },
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, found in the Aquarion games): the game's Converter task
+        // unlocks monument1, the Altar of Peace's id 23 (polytopia-sim's rules data, task `convert`), as Pacifist
+        // does for the other tribes. `ChurchOfConverts` (123) has no game id; it stays declared so old saves load.
         TaskType::Converter => TaskSetting {
             tech_type: Some(TechnologyType::Rituals),
-            structure_type: StructureType::ChurchOfConverts,
+            structure_type: StructureType::AltarOfPeace,
         },
     }
 }

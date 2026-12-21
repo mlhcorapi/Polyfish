@@ -98,6 +98,36 @@ fn build_structure_setting(struct_type: StructureType) -> StructureSetting {
         // but wetland forest, next to an own Fungi, one per city, paying a star per own Fungi beside it. Before, Algae
         // was a building giving 1 population, Mycelium went on water and mountains, and Clathrus went on water next to
         // Algae.
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): polytopia-sim's rules data v28. The Aquafarm is
+        // Aquarion's farm, on Aqua Crop (a resource building, `settings::resources`); the Atoll is its router (water,
+        // ocean or wetland; routes over them, range 3, `actions::connection`); the Canal floods a field or a forest under
+        // an own unit (`actions::structure::build_canal`) and Fertilize puts crop on wetland in place of Burn Forest
+        // (`actions::structure::build_fertilize`); neither leaves a building.
+        StructureType::Aquafarm => StructureSetting {
+            cost: Some(5),
+            reward_pop: 2,
+            resource_type: Some(ResourceType::AquaCrop),
+            tribe_type: Some(TribeType::Aquarion),
+            ..Default::default()
+        },
+        StructureType::Atoll => StructureSetting {
+            cost: Some(5),
+            terrain_types: terrains![TerrainType::Water, TerrainType::Ocean, TerrainType::Wetland],
+            tribe_type: Some(TribeType::Aquarion),
+            ..Default::default()
+        },
+        StructureType::Canal => StructureSetting {
+            cost: Some(0),
+            terrain_types: terrains![TerrainType::Field, TerrainType::Forest],
+            tribe_type: Some(TribeType::Aquarion),
+            ..Default::default()
+        },
+        StructureType::Fertilize => StructureSetting {
+            cost: Some(5),
+            terrain_types: terrains![TerrainType::Wetland],
+            tribe_type: Some(TribeType::Aquarion),
+            ..Default::default()
+        },
         StructureType::Algae => StructureSetting {
             cost: Some(5),
             terrain_types: terrains![TerrainType::Water, TerrainType::Ocean],
@@ -168,10 +198,12 @@ fn build_structure_setting(struct_type: StructureType) -> StructureSetting {
             terrain_types: terrains![TerrainType::Field],
             ..Default::default()
         },
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): next to a Farm or an Aquafarm (polytopia-sim's rules
+        // data v28), and it grows with both.
         StructureType::Windmill => StructureSetting {
             cost: Some(5),
             terrain_types: terrains![TerrainType::Field],
-            adjacent_types: adjacent![StructureType::Farm],
+            adjacent_types: adjacent![StructureType::Farm, StructureType::Aquafarm],
             limited_per_city: true,
             reward_pop: 1,
             ..Default::default()
@@ -204,10 +236,12 @@ fn build_structure_setting(struct_type: StructureType) -> StructureSetting {
             ..Default::default()
         },
 
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): on water or wetland (flooded land; polytopia-sim's
+        // rules data v28). Before, on water only.
         StructureType::Port => StructureSetting {
             cost: Some(7),
             reward_pop: 1,
-            terrain_types: terrains![TerrainType::Water],
+            terrain_types: terrains![TerrainType::Water, TerrainType::Wetland],
             ..Default::default()
         },
         StructureType::WaterTemple => StructureSetting {

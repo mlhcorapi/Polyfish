@@ -123,6 +123,50 @@ impl AttackMove {
             }
         }
 
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a Drench attack (the Aquapult, from version 105)
+        // floods the target tile before the damage (polytopia-sim's `do_attack` and `drench`); on a tile with no unit, or
+        // with the attacker's own or a protected player's unit, it does nothing else but use the attacker up (and, on a
+        // unit, take its Boosted, Swift and Bubble, as a hit of no damage does).
+        let drench = state.settings.version > 104
+            && crate::functions::has_skill(
+                &state.tribes[&attacker_owner].units[attacker_idx],
+                crate::types::SkillType::Drench,
+            );
+        if drench {
+            let occupant = state.tiles.get(&self.target_index).and_then(|t| t._unit_owner_id);
+            let mut undos =
+                vec![crate::actions::flood::flood_tile_action(state, attacker_owner, self.target_index)];
+            if occupant.is_none_or(|o| crate::functions::is_protected(state, attacker_owner, o)) {
+                undos.push(bare_drench(state, attacker_owner, self.src_index, self.target_index));
+                return Ok(MoveResult {
+                    undo: crate::actions::chain_undos(undos),
+                    rewards: None,
+                });
+            }
+            return match self.execute_attack_on_unit(state, attacker_owner, attacker_idx) {
+                Ok(result) => {
+                    undos.push(result.undo);
+                    Ok(MoveResult {
+                        undo: crate::actions::chain_undos(undos),
+                        rewards: result.rewards,
+                    })
+                }
+                Err(e) => {
+                    crate::actions::chain_undos(undos)(state);
+                    Err(e)
+                }
+            };
+        }
+        self.execute_attack_on_unit(state, attacker_owner, attacker_idx)
+    }
+
+    /// The attack on the target tile's unit, or an infiltration of its city.
+    fn execute_attack_on_unit(
+        &self,
+        state: &mut GameState,
+        attacker_owner: crate::PlayerId,
+        attacker_idx: usize,
+    ) -> Result<MoveResult, String> {
         // Find defender (Unit or City for Infiltration)
         let (defender_owner, defender_idx) = {
             let tile = state
@@ -239,4 +283,33 @@ impl AttackMove {
             rewards: None,
         })
     }
+}
+
+/// A Drench attack that hits no unit it may damage (polytopia-sim's `drench`, and its attack of no damage on its own or a
+/// protected player's unit): the attacker loses Boosted and is used up (moved unless it has Escape, and attacked); a unit
+/// on the tile loses Boosted, Swift and Bubble. The flood is the caller's.
+fn bare_drench(state: &mut GameState, owner: crate::PlayerId, from: i32, target: i32) -> crate::actions::UndoCallback {
+    use crate::types::{SkillType, UnitEffect};
+    let mut undos = Vec::new();
+    if let Some((v_owner, v_slot)) = crate::actions::flood::unit_slot(state, target) {
+        for effect in [UnitEffect::Boosted, UnitEffect::Swift, UnitEffect::Bubble] {
+            undos.push(crate::actions::try_remove_effect(state, v_owner, v_slot, effect));
+        }
+    }
+    let Some(slot) = state.tribes.get(&owner).and_then(|t| t.units.iter().position(|u| u.coords.idx == from)) else {
+        return crate::actions::chain_undos(undos);
+    };
+    undos.push(crate::actions::try_remove_effect(state, owner, slot, UnitEffect::Boosted));
+    if let Some(unit) = state.tribes.get_mut(&owner).and_then(|t| t.units.get_mut(slot)) {
+        let (moved, attacked) = (unit.moved, unit.attacked);
+        unit.moved = !crate::settings::units::has_skill(unit.unit_type, SkillType::Escape);
+        unit.attacked = true;
+        undos.push(Box::new(move |s: &mut GameState| {
+            if let Some(u) = s.tribes.get_mut(&owner).and_then(|t| t.units.get_mut(slot)) {
+                u.moved = moved;
+                u.attacked = attacked;
+            }
+        }));
+    }
+    crate::actions::chain_undos(undos)
 }
