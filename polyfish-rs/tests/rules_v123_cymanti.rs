@@ -546,3 +546,22 @@ fn a_clathrus_drops_when_its_fungi_decomposes() {
         assert_eq!(level, if beside { 0 } else { 1 }, "beside {beside}");
     }
 }
+
+/// A Poison attacker's splash only poisons the units round its target, with no damage (polytopia-sim's attack: a
+/// splash attacker with Poison runs `poison_unit_action` on each neighbour; found by the registered special set). An
+/// Exida at (1, 3) hits a Warrior at (3, 3), and the Warrior beside it at (4, 3) keeps its 10 health and is poisoned;
+/// a Fire Dragon's splash in its place hurts that Warrior and does not poison it.
+#[test]
+fn an_exidas_splash_only_poisons() {
+    for (kind, from) in [(UnitType::Exida, idx(1, 3)), (UnitType::FireDragon, idx(2, 3))] {
+        let mut state = board();
+        unit(&mut state, 1, from, kind);
+        unit(&mut state, 2, idx(3, 3), UnitType::Warrior);
+        unit(&mut state, 2, idx(4, 3), UnitType::Warrior);
+        let g = attack(state, from, idx(3, 3));
+        let beside = unit_at(&g.state, idx(4, 3)).unwrap();
+        let exida = kind == UnitType::Exida;
+        assert_eq!(beside.health == 10.0, exida, "{kind:?}: health {}", beside.health);
+        assert_eq!(beside.effects.contains(&UnitEffect::Poison), exida, "{kind:?}");
+    }
+}

@@ -1326,6 +1326,20 @@ pub fn attack_unit(
                 crate::functions::get_true_enemy_at(state, adj_idx, attacker_owner)
                     .filter(|u| !crate::functions::is_protected(state, attacker_owner, u.owner))
             {
+                // Rules v123 (Polytopia-Bot plan 11 amendment 3, found by the registered special set): a Poison attacker's
+                // splash (the Exida's) only poisons the units round the target (polytopia-sim's `poison_unit_action`), with
+                // no damage. Before, it hit them for half damage and then poisoned the survivors.
+                if atk_skills.contains(&SkillType::Poison) {
+                    let adj_owner = adj_enemy.owner;
+                    if let Some(i) = state
+                        .tribes
+                        .get(&adj_owner)
+                        .and_then(|t| t.units.iter().position(|u| u.coords.idx == adj_idx))
+                    {
+                        undos.push(crate::actions::try_add_effect(state, adj_owner, i, UnitEffect::Poison));
+                    }
+                    continue;
+                }
                 // Calculate individual splash damage (50% of potential attack damage on THIS unit)
                 let adj_res = calculate_combat(
                     atk_atk,
