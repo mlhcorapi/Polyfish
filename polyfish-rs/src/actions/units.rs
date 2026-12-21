@@ -672,7 +672,10 @@ pub fn step_unit_as(
     let destination = &state.tiles[&to_tile_idx];
     // Rules v123 (Polytopia-Bot plan 11, row D5): a land unit embarks on a peace partner's Port as on its own (a push or
     // an advance after a kill only reaches the mover's own Port: `is_steppable_for_push`, `can_advance_onto`).
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): a Port on Ice is plain ice; nothing embarks there
+    // (polytopia-sim's embark asks for water).
     let is_port = struct_at_dest == Some(StructureType::Port)
+        && matches!(destination.terrain_type, TerrainType::Water | TerrainType::Ocean)
         && crate::functions::port_serves(state, destination.owner, unit_owner);
     let passenger = old_passenger.or(match old_type {
         UnitType::Juggernaut => Some(UnitType::Giant),
