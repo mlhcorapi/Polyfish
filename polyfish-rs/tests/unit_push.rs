@@ -1,11 +1,12 @@
 use polyfish::Coords;
+use polyfish::actions::structure::create_structure;
 use polyfish::actions::units::{push_unit, spawn_unit};
 use polyfish::functions::{calculate_pushable_position, get_adjacent_indices, get_true_unit_at};
 use polyfish::game::Game;
 use polyfish::moves::{AttackMove, RewardMove, StepMove, SummonMove};
 use polyfish::states::{CityState, GameState, TechnologyState, TileState, TribeState};
 use polyfish::types::{
-    CityRewardType, TechnologyType, TerrainType, TribeType, UnitEffect, UnitType,
+    CityRewardType, StructureType, TechnologyType, TerrainType, TribeType, UnitEffect, UnitType,
 };
 
 fn flat_board(size: i32, capital: (i32, i32)) -> Game {
@@ -218,4 +219,37 @@ fn blocked_pushes_alternate_left_then_right_and_can_remove_a_unit() {
         get_true_unit_at(&game.state, 60).unwrap().unit_type,
         UnitType::Warrior
     );
+}
+
+/// K7 (Polytopia-Bot plan 11 amendment 3; the owner's ruling of 2026-12-21, after polytopia-sim): from version 123 a
+/// pushed unit keeps its move and attack, unless the push boards it at a Port; version 115 still uses it up.
+#[test]
+fn from_version_123_a_pushed_unit_keeps_its_move_and_attack() {
+    for (version, port, used_up) in [(115, false, true), (123, false, false), (123, true, true)] {
+        let mut game = flat_board(11, (5, 5));
+        game.state.settings.version = version;
+        place_ready_unit(&mut game, 1, UnitType::Warrior, 60);
+        let to = destination(&game.state, 60).unwrap();
+        if port {
+            let tile = game.state.tiles.get_mut(&to).unwrap();
+            tile.terrain_type = TerrainType::Water;
+            tile.owner = 1;
+            let _ = create_structure(&mut game.state, to, StructureType::Port, 1);
+        }
+        let pushed = push_unit(&mut game.state, 60).unwrap();
+        let unit = &game.state.tribes[&1].units[0];
+        assert_eq!(unit.coords.idx, to);
+        assert_eq!(unit.unit_type == UnitType::Raft, port);
+        assert_eq!(
+            (unit.moved, unit.attacked),
+            (used_up, used_up),
+            "version {version}, port {port}"
+        );
+        (pushed.undo)(&mut game.state);
+        let unit = &game.state.tribes[&1].units[0];
+        assert_eq!(
+            (unit.coords.idx, unit.unit_type, unit.moved, unit.attacked),
+            (60, UnitType::Warrior, false, false)
+        );
+    }
 }

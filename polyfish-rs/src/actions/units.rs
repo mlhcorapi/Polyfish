@@ -519,7 +519,13 @@ pub fn step_unit_as(
             // - Before v115: All involuntary moves (pushes) do not exhaust the unit.
             // - v115 and later: Only units with Skate skill avoid exhaustion when pushed.
             // dev: idek, adventure-of-assha_1774823883 crashes because of it. this fixes it.
-            let exhaust = if state.settings.version < 115 {
+            // - Rules v123 (Polytopia-Bot plan 11 amendment 3, row K7; the owner's ruling of 2026-12-21, after
+            //   polytopia-sim): from version 123 a push does not use the unit up (retail's move with the reason Push);
+            //   a push that embarks or disembarks it still does, below. An advance after a kill or a segment following
+            //   its leader (involuntary, not pushed) is unchanged.
+            let exhaust = if pushed && state.settings.version >= 123 {
+                false
+            } else if state.settings.version < 115 {
                 !involuntary
             } else {
                 !involuntary || !has_skill(unit.unit_type, SkillType::Skate)
@@ -774,6 +780,15 @@ pub fn step_unit_as(
                 should_remove_invis = true;
                 unit.effects.insert(UnitEffect::Invisible);
             }
+        }
+    }
+
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, row K7): a push that embarks or disembarks the unit uses it up,
+    // as polytopia-sim's `embark` and `disembark` do; the undo of this step restores both flags.
+    if pushed && state.settings.version >= 123 && (embarked || disembark.is_some()) {
+        if let Some(unit) = state.tribes.get_mut(&unit_owner).and_then(|t| t.units.get_mut(unit_idx)) {
+            unit.moved = true;
+            unit.attacked = true;
         }
     }
 
