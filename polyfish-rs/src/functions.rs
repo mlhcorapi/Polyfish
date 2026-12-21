@@ -717,9 +717,16 @@ pub fn recover_amount(state: &GameState, idx: i32, owner: PlayerId) -> f32 {
 /// `tile_owner` lets `unit_owner`'s land units embark there: its own, or a peace partner's when `unit_owner` can embark
 /// (Fishing; never Cymanti), as T3's `kernels::movement_flags` (`MV_OWN_PORT`). Pushes and advances after a kill still
 /// need the mover's own Port (T3's `push_step` and battle results).
+///
+/// Rules v123 (plan 11 amendment 3, Cymanti): a tribe whose Fishing unlocks no Port never embarks, at its own Port
+/// either (polytopia-sim: embarking needs a known technology that unlocks the Port for the tribe; Cymanti's unlocks Algae).
 pub fn port_serves(state: &GameState, tile_owner: PlayerId, unit_owner: PlayerId) -> bool {
+    let has_ports = state.tribes.get(&unit_owner).is_none_or(|tribe| {
+        crate::settings::structures::tribe_structure(StructureType::Port, tribe.tribe_type)
+            == Some(StructureType::Port)
+    });
     if tile_owner == unit_owner {
-        return true;
+        return has_ports;
     }
     if tile_owner <= 0 || !is_at_peace(state, unit_owner, tile_owner) {
         return false;
@@ -1054,10 +1061,10 @@ pub fn get_tech_cost(tribe: &TribeState, tech: TechnologyType) -> i32 {
         .tier
         .unwrap_or(1);
     let cities_count = tribe.cities.len() as i32;
-    let has_philo = crate::settings::technology::has_technology(
-        &tribe.tech_vanilla,
-        TechnologyType::Philosophy,
-    );
+    // Literacy comes with Philosophy, and for Cymanti with Mysticism (Rules v123, plan 11 amendment 3).
+    let has_philo = [TechnologyType::Philosophy, TechnologyType::Mysticism]
+        .into_iter()
+        .any(|t| crate::settings::technology::has_technology(&tribe.tech_vanilla, t));
     crate::settings::technology::get_tech_cost(cities_count, tier, has_philo)
 }
 

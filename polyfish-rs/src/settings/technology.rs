@@ -36,9 +36,22 @@ pub fn get_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
 pub(crate) fn technology_setting(tech_type: TechnologyType) -> &'static TechnologySetting {
     static SETTINGS: std::sync::LazyLock<[Option<TechnologySetting>; 256]> =
         std::sync::LazyLock::new(|| {
-            std::array::from_fn(|id| TechnologyType::from_repr(id as i8).map(make_technology_setting))
+            std::array::from_fn(|id| TechnologyType::from_repr(id as i8).map(make_slotted_setting))
         });
     SETTINGS[tech_type as u8 as usize].as_ref().expect("known technology type")
+}
+
+/// [`make_technology_setting`], with a replacing technology's tier, and so its price and score, taken from the slot it
+/// fills when it names none. Rules v123 (Polytopia-Bot plan 11 amendment 3): a special technology costs what its slot
+/// costs (polytopia-sim prices a technology by its tier in the tribe's tree; Recycling was tier 1, the game's 3).
+fn make_slotted_setting(tech_type: TechnologyType) -> TechnologySetting {
+    let mut setting = make_technology_setting(tech_type);
+    if setting.tier.is_none()
+        && let Some(slot) = setting.replaces_tech
+    {
+        setting.tier = make_technology_setting(slot).tier;
+    }
+    setting
 }
 
 fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
@@ -133,6 +146,7 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             tier: Some(3),
             requires: Some(Strategy),
             unlocks_unit: Some(UnitType::Cloak),
+            unlocks_special_units: vec![UnitType::Moth],
             unlocks_structure: Some(StructureType::Embassy),
             unlocks_other: 1, // capital vision
             ..Default::default()
@@ -173,7 +187,6 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             tier: Some(3),
             requires: Some(Meditation),
             unlocks_unit: Some(UnitType::MindBender),
-            unlocks_special_units: vec![UnitType::Shaman],
             unlocks_other: 1, // discount
             unlocks_task: vec![TaskType::Genius],
             ..Default::default()
@@ -192,6 +205,7 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             requires: Some(Fishing),
             next: vec![Navigation],
             unlocks_unit: Some(UnitType::Scoutship),
+            unlocks_special_units: vec![UnitType::Raychi],
             unlocks_terrain: Some(TerrainType::Ocean),
             ..Default::default()
         },
@@ -199,6 +213,7 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             tier: Some(3),
             requires: Some(Sailing),
             unlocks_unit: Some(UnitType::Bomber),
+            unlocks_special_units: vec![UnitType::LivingIsland],
             ..Default::default()
         },
         Ramming => TechnologySetting {
@@ -206,6 +221,7 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             requires: Some(Fishing),
             next: vec![Aquatism],
             unlocks_unit: Some(UnitType::Rammership),
+            unlocks_special_units: vec![UnitType::Boomchi],
             ..Default::default()
         },
         Aquatism => TechnologySetting {
@@ -291,27 +307,35 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             ..Default::default()
         },
 
-        // Cymanti replacements
+        // Cymanti replacements. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): the game's tree
+        // (polytopia-sim's rules data v28, `tech_overrides`): Shock replaces Chivalry, Recycling Construction, Rituals
+        // Meditation and Mysticism Philosophy. Sailing, Ramming, Navigation and Diplomacy stay, and the units they
+        // unlock are Cymanti's (`is_unit_replaced_for_tribe`); the Port, Farm, Market, Road and Bridge are replaced by
+        // the tribe's own buildings (`settings::structures::tribe_structure`). Hydrology, Oceantology and Synergy are in
+        // no tribe's tree.
         Recycling => TechnologySetting {
             replaces_tech: Some(Construction),
             tribe_type: Some(TribeType::Cymanti),
             ..Default::default()
         },
         Hydrology => TechnologySetting {
-            replaces_tech: Some(Sailing),
             tribe_type: Some(TribeType::Cymanti),
-            next: vec![Navigation],
-            unlocks_special_units: vec![UnitType::Raychi, UnitType::Boomchi],
-            unlocks_special_structures: vec![StructureType::Algae],
             ..Default::default()
         },
         Rituals => TechnologySetting {
             replaces_tech: Some(Meditation),
             tribe_type: Some(TribeType::Cymanti),
-            tier: Some(2),
-            requires: Some(Climbing),
             next: vec![Philosophy],
+            unlocks_unit: Some(UnitType::Shaman),
             unlocks_task: vec![TaskType::Converter],
+            ..Default::default()
+        },
+        Mysticism => TechnologySetting {
+            replaces_tech: Some(Philosophy),
+            tribe_type: Some(TribeType::Cymanti),
+            unlocks_structure: Some(StructureType::MountainTemple),
+            unlocks_other: 1, // Literacy
+            unlocks_task: vec![TaskType::Genius],
             ..Default::default()
         },
         ShockTactics => TechnologySetting {
@@ -321,15 +345,11 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             ..Default::default()
         },
         Oceantology => TechnologySetting {
-            replaces_tech: Some(Navigation),
             tribe_type: Some(TribeType::Cymanti),
-            unlocks_unit: Some(UnitType::LivingIsland),
             ..Default::default()
         },
         Synergy => TechnologySetting {
-            replaces_tech: Some(Diplomacy),
             tribe_type: Some(TribeType::Cymanti),
-            unlocks_unit: Some(UnitType::Moth),
             ..Default::default()
         },
 
@@ -471,6 +491,8 @@ pub fn is_unit_replaced_for_tribe(unit: UnitType, tribe: TribeType) -> bool {
     use UnitType as U;
 
     match tribe {
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's `unit_overrides`, the ships and the
+        // Cloak included (Scout Ship to Raychi, Rammer to Boomchi, Bomber to Living Island, Cloak to Moth).
         T::Cymanti => matches!(
             unit,
             U::Rider
@@ -481,6 +503,12 @@ pub fn is_unit_replaced_for_tribe(unit: UnitType, tribe: TribeType) -> bool {
                 | U::MindBender
                 | U::Giant
                 | U::Archer
+                | U::Scoutship
+                | U::Rammership
+                | U::Bomber
+                | U::Cloak
+                | U::Dagger
+                | U::Pirate
         ),
         T::Aquarion => matches!(unit, U::Rider | U::Knight | U::Giant),
         T::Polaris => matches!(unit, U::MindBender | U::Giant | U::Archer | U::Catapult),

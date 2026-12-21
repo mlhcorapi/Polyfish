@@ -428,11 +428,13 @@ fn is_structure_unlocked(tribe: &crate::states::TribeState, struct_type: Structu
         if !tech.discovered {
             continue;
         }
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3): each unlock is read through the tribe's replacements.
         let settings = technology_setting(tech.tech_type);
-        if settings.unlocks_structure == Some(target) {
+        let own = |s: StructureType| crate::settings::structures::tribe_structure(s, tribe.tribe_type);
+        if settings.unlocks_structure.and_then(own) == Some(target) {
             return true;
         }
-        if settings.unlocks_special_structures.contains(&target) {
+        if settings.unlocks_special_structures.iter().any(|&s| own(s) == Some(target)) {
             return true;
         }
     }

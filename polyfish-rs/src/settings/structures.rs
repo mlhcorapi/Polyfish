@@ -54,6 +54,21 @@ pub fn unimplemented_reason(struct_type: StructureType) -> Option<&'static str> 
 }
 
 /// Get structure settings by type
+/// The building a tribe has in place of `structure`, or `None` when the tribe has no such building. Rules v123
+/// (Polytopia-Bot plan 11 amendment 3): polytopia-sim's `improvement_overrides` (rules data v28); Cymanti builds Fungi
+/// for the Farm, Clathrus for the Market, Algae for the Port and Mycelium for the Road, and has no Bridge.
+pub fn tribe_structure(structure: StructureType, tribe: TribeType) -> Option<StructureType> {
+    use StructureType as S;
+    match (tribe, structure) {
+        (TribeType::Cymanti, S::Farm) => Some(S::Fungi),
+        (TribeType::Cymanti, S::Market) => Some(S::Clathrus),
+        (TribeType::Cymanti, S::Port) => Some(S::Algae),
+        (TribeType::Cymanti, S::Road) => Some(S::Mycelium),
+        (TribeType::Cymanti, S::Bridge) => None,
+        _ => Some(structure),
+    }
+}
+
 pub fn get_structure_setting(struct_type: StructureType) -> &'static StructureSetting {
     static TABLE: LazyLock<Vec<Option<StructureSetting>>> = LazyLock::new(|| {
         let max = StructureType::iter().map(|kind| kind as usize).max().unwrap();

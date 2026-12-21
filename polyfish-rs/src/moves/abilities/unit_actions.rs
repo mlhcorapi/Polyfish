@@ -104,13 +104,15 @@ pub fn generate_economic_ability_moves(state: &GameState, moves: &mut Vec<Box<dy
     };
 
     // Rules v123 (Polytopia-Bot plan 11, row B5): Destroy comes with Chivalry (Aquarion: Spearing), not Free Spirit.
-    let has_destroy = technology::has_technology(
-        &tribe.tech_vanilla,
-        technology::resolve_tech_for_tribe(TechnologyType::Chivalry, tribe.tribe_type),
-    );
-    let has_decompose =
-        technology::has_technology(&tribe.tech_vanilla, TechnologyType::Construction); // Recycling replaces Construction
+    // Amendment 3 (Cymanti): its Shock has no Destroy; Recycling, which replaces Construction, brings Decompose
+    // (polytopia-sim's rules data v28). Decompose was read from Construction, which Cymanti never has.
     let is_cymanti = tribe.tribe_type == crate::types::TribeType::Cymanti;
+    let has_destroy = !is_cymanti
+        && technology::has_technology(
+            &tribe.tech_vanilla,
+            technology::resolve_tech_for_tribe(TechnologyType::Chivalry, tribe.tribe_type),
+        );
+    let has_decompose = technology::has_technology(&tribe.tech_vanilla, TechnologyType::Recycling);
 
     if has_destroy || (is_cymanti && has_decompose) {
         for city in &tribe.cities {
