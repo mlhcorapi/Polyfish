@@ -403,15 +403,9 @@ pub fn get_unit_movement(state: &GameState, unit: &UnitState) -> i32 {
         movement = movement.max(2) - 1;
     }
 
-    // Skate bonus: +1 movement on Ice (Resulting in 3 movement for standard skating units)
-    if has_skill(unit, SkillType::Skate) {
-        if let Some(tile) = state.tiles.get(&unit.coords.idx) {
-            if tile.is_frozen() {
-                movement += 1;
-            }
-        }
-    }
-
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris; polytopia-sim's `movement_points`): Skate adds no
+    // movement (a skater's own is larger); before, it added 1 when the unit stood on ice.
+    let _ = state;
     movement
 }
 

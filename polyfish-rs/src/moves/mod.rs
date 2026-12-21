@@ -927,8 +927,24 @@ fn compute_movement_cost(state: &GameState, unit: &UnitState, from_idx: i32, to_
 
     let settings = get_unit_setting(unit.unit_type);
 
-    // Flying and creeping disable road bonuses
-    if settings.skills.contains(&SkillType::Fly) || settings.skills.contains(&SkillType::Creep) {
+    if settings.skills.contains(&SkillType::Fly) {
+        return cost;
+    }
+
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris; polytopia-sim's movement cost): Glide (Polarism) makes
+    // every step onto ice cost 0.9 for a unit that does not skate, before Creep and roads. Before, only a unit's first
+    // step, from its own tile, cost 0.5.
+    if !settings.skills.contains(&SkillType::Skate)
+        && state.tiles.get(&to_idx).is_some_and(|t| t.terrain_type == TerrainType::Ice)
+        && state.tribes.get(&unit.owner).is_some_and(|t| {
+            crate::settings::technology::has_technology(&t.tech_vanilla, TechnologyType::Polarism)
+        })
+    {
+        return 0.9;
+    }
+
+    // Creeping disables road bonuses
+    if settings.skills.contains(&SkillType::Creep) {
         return cost;
     }
 
@@ -939,26 +955,6 @@ fn compute_movement_cost(state: &GameState, unit: &UnitState, from_idx: i32, to_
 
     // Terrain specific costs
     if let Some(tile) = state.tiles.get(&to_idx) {
-        // Glide/Skate doubles movement on frozen tiles (halves cost)
-        if tile.is_frozen() {
-            if settings.skills.contains(&SkillType::Skate) {
-                // Skate uses standard cost (1.0), but gets +1 movement range (handled in get_unit_movement)
-            }
-
-            // Polarism bonus: "gain an extra move when entering ice for the first time"
-            // We implement this as reduced cost (0.5) for the first step onto ice if the unit doesn't have Skate.
-            if unit.coords.idx == from_idx {
-                if let Some(tribe) = state.tribes.get(&unit.owner) {
-                    if crate::settings::technology::has_technology(
-                        &tribe.tech_vanilla,
-                        TechnologyType::Polarism,
-                    ) {
-                        return 0.5;
-                    }
-                }
-            }
-        }
-
         // Amphibious units moving on land are slowed (Cost = 2.0)
         // "slows movement on land". Land is any non-water, non-flooded tile.
         if crate::functions::is_amphibious(unit) {
@@ -1155,6 +1151,15 @@ fn generate_attack_moves(
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): a tail segment (a unit with a leader) never attacks
     // (polytopia-sim's `attack_options`).
     if unit.parent_unit_idx.is_some() {
+        return;
+    }
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): a unit with no attack (the Mooni) never attacks unless
+    // it converts or infiltrates (polytopia-sim's `attack_options`). A boat is judged by its passenger, as before.
+    if unit.passenger_type.is_none()
+        && get_unit_setting(unit.unit_type).attack == 0.0
+        && !crate::functions::has_skill(unit, SkillType::Convert)
+        && !crate::functions::has_skill(unit, SkillType::Infiltrate)
+    {
         return;
     }
 
