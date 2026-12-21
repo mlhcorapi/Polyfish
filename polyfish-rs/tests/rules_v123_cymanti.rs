@@ -9,8 +9,10 @@ use polyfish::actions::structure::create_structure;
 use polyfish::coords::Coords;
 use polyfish::game::Game;
 use polyfish::settings::get_unit_setting;
-use polyfish::states::{CityState, GameState, TechnologyState, TileState, TribeState, UnitState};
-use polyfish::types::{AbilityType, StructureType, TechnologyType, TerrainType, TribeType, UnitEffect, UnitType};
+use polyfish::states::{CityState, EndOfTurnAction, GameState, TechnologyState, TileState, TribeState, UnitState};
+use polyfish::types::{
+    AbilityType, StructureType, TechnologyType, TerrainType, TileEffect, TribeType, UnitEffect, UnitType,
+};
 
 const SIZE: i32 = 7;
 
@@ -482,4 +484,65 @@ fn a_capture_spends_the_capturers_tail() {
     let _undo = g.play(&capture).expect("the capture");
     let segment = unit_at(&g.state, idx(1, 3)).expect("the segment");
     assert_eq!((segment.moved, segment.attacked), (true, true));
+}
+
+/// A water-bound unit enters any tile with Algae, Ice included (polytopia-sim's wetland is a Flooded or Algae effect,
+/// whatever the terrain; found by the registered special set). A Raychi on water at (0, 3) reaches the Ice at (1, 3)
+/// with Algae on it; without the Algae it does not.
+#[test]
+fn a_water_unit_enters_ice_with_algae() {
+    for algae in [true, false] {
+        let mut state = board();
+        state.tiles.get_mut(&idx(0, 3)).unwrap().terrain_type = TerrainType::Water;
+        let ice = state.tiles.get_mut(&idx(1, 3)).unwrap();
+        ice.terrain_type = TerrainType::Ice;
+        if algae {
+            ice.effects.insert(TileEffect::Algae);
+        }
+        unit(&mut state, 1, idx(0, 3), UnitType::Raychi);
+        let steps = steps_from(&state, idx(0, 3));
+        assert_eq!(steps.contains(&idx(1, 3)), algae, "algae {algae}: {steps:?}");
+    }
+}
+
+/// A Creep unit's path goes round an enemy's zone of control too (polytopia-sim's movement cost checks the zone before
+/// Creep; found by the registered special set, where the path decided what a Centipede explored). A Centipede at (1, 4)
+/// going to (2, 2) passes (2, 3) with no enemy about, and (1, 3) with an enemy Warrior at (3, 3) beside (2, 3).
+#[test]
+fn a_creep_units_path_goes_round_a_zone_of_control() {
+    for enemy in [true, false] {
+        let mut state = board();
+        unit(&mut state, 1, idx(1, 4), UnitType::Centipede);
+        if enemy {
+            unit(&mut state, 2, idx(3, 3), UnitType::Warrior);
+        }
+        let centipede = unit_at(&state, idx(1, 4)).unwrap().clone();
+        let path = polyfish::moves::compute_shortest_path(&state, &centipede, idx(2, 2));
+        let via = if enemy { idx(1, 3) } else { idx(2, 3) };
+        assert_eq!(path, Some(vec![via, idx(2, 2)]), "enemy {enemy}");
+    }
+}
+
+/// A structure decomposed at the end of the turn re-levels its neighbours, as a Destroy does (polytopia-sim's
+/// `do_destroy` ends with the surrounding-area check; found by the registered special set). A Clathrus at (1, 0) beside
+/// one Fungi at (0, 0) is at level 1 and drops to 0 when that Fungi decomposes at the end of Cymanti's turn; when a Fungi
+/// at (2, 2), not beside it, decomposes instead, it stays at 1.
+#[test]
+fn a_clathrus_drops_when_its_fungi_decomposes() {
+    for beside in [true, false] {
+        let mut state = board();
+        let _ = create_structure(&mut state, idx(0, 0), StructureType::Fungi, 1);
+        let _ = create_structure(&mut state, idx(2, 2), StructureType::Fungi, 1);
+        let _ = create_structure(&mut state, idx(1, 0), StructureType::Clathrus, 1);
+        let gone = if beside { idx(0, 0) } else { idx(2, 2) };
+        state._end_of_turn_queue.push(EndOfTurnAction::Decompose {
+            tile_index: gone,
+            owner_id: 1,
+        });
+        let mut g = game(state);
+        let _undo = g.play(&Action::EndTurn).expect("the end of the turn");
+        assert!(g.state.structures.get(&gone).cloned().flatten().is_none(), "the Fungi is gone");
+        let level = g.state.structures[&idx(1, 0)].as_ref().unwrap().level;
+        assert_eq!(level, if beside { 0 } else { 1 }, "beside {beside}");
+    }
 }
