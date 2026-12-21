@@ -111,7 +111,8 @@ impl Move for CaptureMove {
                 if let Some(tribe) = state.tribes.get_mut(&unit_owner) {
                     if let Some(unit) = tribe.units.get_mut(capturer_idx) {
                         let old_home_coords = unit.home_coords;
-                        let independent = crate::functions::has_skill(unit, crate::types::SkillType::Independent);
+                        let independent =
+                            crate::functions::has_skill(unit, crate::types::SkillType::Independent);
                         unit.home_coords = (!independent)
                             .then(|| crate::coords::Coords::from_index(self.src_index, map_size));
                         undos.push(Box::new(move |s: &mut crate::states::GameState| {

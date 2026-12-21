@@ -1,5 +1,5 @@
-pub mod break_ice;
 pub mod boost;
+pub mod break_ice;
 pub mod clear_effect;
 pub mod convert;
 pub mod decompose;
@@ -14,8 +14,8 @@ pub mod heal_others;
 pub mod promote;
 pub mod unit_actions;
 
-pub use break_ice::BreakIceMove;
 pub use boost::BoostMove;
+pub use break_ice::BreakIceMove;
 pub use clear_effect::ClearEffectMove;
 pub use convert::ConvertMove;
 pub use decompose::DecomposeMove;

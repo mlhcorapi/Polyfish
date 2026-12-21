@@ -276,10 +276,17 @@ impl OccupiedTiles {
 
     fn may_contain(&self, index: i32) -> bool {
         let index = index as usize;
-        self.0.get(index / 64).is_none_or(|word| word & (1 << (index % 64)) != 0)
+        self.0
+            .get(index / 64)
+            .is_none_or(|word| word & (1 << (index % 64)) != 0)
     }
 
-    fn enemy_at<'a>(&self, state: &'a GameState, index: i32, pov: PlayerId) -> Option<&'a UnitState> {
+    fn enemy_at<'a>(
+        &self,
+        state: &'a GameState,
+        index: i32,
+        pov: PlayerId,
+    ) -> Option<&'a UnitState> {
         if self.may_contain(index) {
             get_enemy_at(state, index, pov)
         } else {
@@ -288,7 +295,11 @@ impl OccupiedTiles {
     }
 }
 
-fn generate_unit_moves(state: &GameState, occupied: &OccupiedTiles, moves: &mut Vec<Box<dyn Move>>) {
+fn generate_unit_moves(
+    state: &GameState,
+    occupied: &OccupiedTiles,
+    moves: &mut Vec<Box<dyn Move>>,
+) {
     let pov_id = state.settings.current_player_turn_id;
 
     // Get current player's tribe
@@ -368,7 +379,11 @@ fn generate_capture_moves(state: &GameState, unit: &UnitState, moves: &mut Vec<B
 }
 
 /// Generate economy moves
-fn generate_econ_moves(state: &GameState, occupied: &OccupiedTiles, moves: &mut Vec<Box<dyn Move>>) {
+fn generate_econ_moves(
+    state: &GameState,
+    occupied: &OccupiedTiles,
+    moves: &mut Vec<Box<dyn Move>>,
+) {
     let pov_id = state.settings.current_player_turn_id;
 
     // Get current player's tribe
@@ -382,7 +397,9 @@ fn generate_econ_moves(state: &GameState, occupied: &OccupiedTiles, moves: &mut 
         for &tile_idx in &city._territory {
             if state.tiles.get(&tile_idx).is_none_or(|tile| {
                 tile.owner != pov_id
-                    || tile.ruling_city_coords.is_some_and(|coords| coords.idx != city.idx)
+                    || tile
+                        .ruling_city_coords
+                        .is_some_and(|coords| coords.idx != city.idx)
             }) {
                 continue;
             }
@@ -548,7 +565,11 @@ fn forest_ends_move(state: &GameState, unit: &UnitState, from: i32, to: i32) -> 
     if settings.skills.contains(&SkillType::Creep) || settings.skills.contains(&SkillType::Fly) {
         return false;
     }
-    if state.tiles.get(&to).is_none_or(|t| t.terrain_type != TerrainType::Forest) {
+    if state
+        .tiles
+        .get(&to)
+        .is_none_or(|t| t.terrain_type != TerrainType::Forest)
+    {
         return false;
     }
     !road_edge(state, unit, from, to)
@@ -639,7 +660,8 @@ fn compute_reachable_tiles(
                 reachable.insert(n_idx, new_cost);
                 // Keep endpoints in the result without queuing tiles from
                 // which the unit cannot start another step.
-                if new_cost < effective_movement && !is_terminal(state, unit, n_idx, Some(occupied)) {
+                if new_cost < effective_movement && !is_terminal(state, unit, n_idx, Some(occupied))
+                {
                     open_list.push(ReachableNode {
                         index: n_idx,
                         cost: new_cost,
@@ -677,7 +699,8 @@ pub fn compute_shortest_path(
     let aquatic = settings.skills.contains(&SkillType::Float);
     let fly = settings.skills.contains(&SkillType::Fly);
     let accessible = |from: i32, i: i32| {
-        i == source || (is_steppable(state, unit, i, false, None) && !bridge_blocks(state, unit, from, i))
+        i == source
+            || (is_steppable(state, unit, i, false, None) && !bridge_blocks(state, unit, from, i))
     };
     let (tx, ty) = (target_idx % size, target_idx / size);
     let dist = |i: i32| {
@@ -693,10 +716,16 @@ pub fn compute_shortest_path(
         open.insert(at, (prio, i));
     };
     let (sx, sy) = (source % size, source / size);
-    push(&mut open, ((tx - sx).abs() + (ty - sy).abs()) as f32, source);
+    push(
+        &mut open,
+        ((tx - sx).abs() + (ty - sy).abs()) as f32,
+        source,
+    );
     let mut found = false;
     for _ in 0..1000 {
-        let Some((_, at)) = open.pop_front() else { break };
+        let Some((_, at)) = open.pop_front() else {
+            break;
+        };
         if at == target_idx {
             found = true;
             break;
@@ -751,7 +780,14 @@ pub fn compute_shortest_path(
 /// ignores it), onto land for a boat, onto a mountain or forest (unless road to road), or onto Algae for a land unit;
 /// 5 road to road; else 10. Fly: 10; Creep: 10 on water and on land that is not a mountain; Skate: 10 on ice, else
 /// 1000; a Polarism owner's unit: 9 onto ice.
-fn path_step_cost(state: &GameState, unit: &UnitState, aquatic: bool, fly: bool, from: i32, to: i32) -> i32 {
+fn path_step_cost(
+    state: &GameState,
+    unit: &UnitState,
+    aquatic: bool,
+    fly: bool,
+    from: i32,
+    to: i32,
+) -> i32 {
     let settings = get_unit_setting(unit.unit_type);
     let Some(tile) = state.tiles.get(&to) else {
         return 1000;
@@ -799,8 +835,10 @@ fn path_step_cost(state: &GameState, unit: &UnitState, aquatic: bool, fly: bool,
     if road_edge(state, unit, from, to) {
         return 5;
     }
-    if matches!(tile.terrain_type, TerrainType::Mountain | TerrainType::Forest)
-        || (tile.is_flooded() && settings.skills.contains(&SkillType::Water))
+    if matches!(
+        tile.terrain_type,
+        TerrainType::Mountain | TerrainType::Forest
+    ) || (tile.is_flooded() && settings.skills.contains(&SkillType::Water))
     {
         return 1000;
     }
@@ -866,7 +904,9 @@ fn compute_shortest_path_dijkstra(
                 continue;
             }
 
-            if !is_steppable(state, unit, n_idx, false, None) || bridge_blocks(state, unit, current.index, n_idx) {
+            if !is_steppable(state, unit, n_idx, false, None)
+                || bridge_blocks(state, unit, current.index, n_idx)
+            {
                 continue;
             }
 
@@ -1103,9 +1143,11 @@ fn is_adjacent_to_enemy(
     owner: PlayerId,
     occupied: Option<&OccupiedTiles>,
 ) -> bool {
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): a tail segment (a unit with a leader) exerts no zone of
+    // control (polytopia-sim's `exerts_zoc` from version 115).
     adjacent_indices(state.settings.size, idx, 1).any(|neighbor| {
         occupied.is_none_or(|tiles| tiles.may_contain(neighbor))
-            && get_enemy_at(state, neighbor, owner).is_some()
+            && get_enemy_at(state, neighbor, owner).is_some_and(|u| u.parent_unit_idx.is_none())
     })
 }
 
@@ -1126,12 +1168,20 @@ fn generate_attack_moves(
     if unit.moved && !can_dash {
         return;
     }
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): a tail segment (a unit with a leader) never attacks
+    // (polytopia-sim's `attack_options`).
+    if unit.parent_unit_idx.is_some() {
+        return;
+    }
 
     // Rules v123 (Polytopia-Bot plan 11, row U13): only targets on tiles the attacker's owner has explored (T3's
     // `military::attack_targets`); a hidden unit was already never a target.
     let explored = |idx: i32| {
         !state.settings._fow
-            || state.tiles.get(&idx).is_some_and(|t| t.explorers.contains(&unit.owner))
+            || state
+                .tiles
+                .get(&idx)
+                .is_some_and(|t| t.explorers.contains(&unit.owner))
     };
 
     if crate::functions::has_skill(unit, SkillType::Infiltrate) {
@@ -1190,7 +1240,11 @@ fn is_steppable(
     strict: bool,
     occupied: Option<&OccupiedTiles>,
 ) -> bool {
-    let Some(tile) = state.tiles.get(&idx).filter(|tile| tile.explorers.contains(&unit.owner)) else {
+    let Some(tile) = state
+        .tiles
+        .get(&idx)
+        .filter(|tile| tile.explorers.contains(&unit.owner))
+    else {
         return false;
     };
 
@@ -1220,7 +1274,9 @@ fn is_steppable(
     // Rules v123 (Polytopia-Bot plan 11, rows U15, M2 and M3): a unit hidden from the mover does not block (moving onto
     // it reveals it), and a Hide unit, or any unit when the other unit is a peace partner's, may pass through the tile
     // but not end there (`step_targets`; T3's `kernels::reach`, `hide_passable` and `peace_unit`).
-    if occupied.is_none_or(|tiles| tiles.may_contain(idx)) && let Some(other) = get_unit_at(state, idx) {
+    if occupied.is_none_or(|tiles| tiles.may_contain(idx))
+        && let Some(other) = get_unit_at(state, idx)
+    {
         if strict {
             return false;
         }

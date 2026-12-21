@@ -10,8 +10,8 @@ use crate::actions::{
     try_discover_other_tribes, try_remove_effect, update_exploration,
 };
 use crate::functions::{
-    get_adjacent_indices, get_chebyshev_distance, get_pov_tribe, get_total_production, is_game_over,
-    sync_scores,
+    get_adjacent_indices, get_chebyshev_distance, get_pov_tribe, get_total_production,
+    is_game_over, sync_scores,
 };
 use crate::moves::{Move, MoveExecution, generate_legal_moves};
 use crate::settings::has_technology;
@@ -55,10 +55,7 @@ pub fn adversarial_search() -> bool {
 /// Override the adversarial-search switch for this process. Set it before any
 /// search starts; every backend reads it on each in-tree `EndTurn`.
 pub fn set_adversarial_search(on: bool) {
-    ADVERSARIAL_SEARCH.store(
-        if on { 2 } else { 1 },
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    ADVERSARIAL_SEARCH.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The main game controller
@@ -79,11 +76,13 @@ impl Game {
 
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
         let mut value: serde_json::Value = serde_json::from_str(json)?;
-        
+
         let mut extracted_units = Vec::new();
 
         // Handle JS map wrapper if it exists (e.g. from raw scraper JSON)
-        if let Some(serde_json::Value::Object(mut map)) = value.as_object_mut().and_then(|obj| obj.remove("map")) {
+        if let Some(serde_json::Value::Object(mut map)) =
+            value.as_object_mut().and_then(|obj| obj.remove("map"))
+        {
             for key in ["tiles", "structures", "resources"] {
                 if let Some(items) = map.remove(key) {
                     let converted = if let Some(arr) = items.as_array() {
@@ -95,14 +94,26 @@ impl Game {
                                 if let Some(mut unit_val) = item_obj.remove("unit") {
                                     if let Some(unit_obj) = unit_val.as_object_mut() {
                                         if !unit_obj.contains_key("coords") {
-                                            let x = unit_obj.get("x").cloned().unwrap_or(serde_json::json!(0));
-                                            let y = unit_obj.get("y").cloned().unwrap_or(serde_json::json!(0));
-                                            let idx = unit_obj.get("idx").cloned().unwrap_or(serde_json::json!(0));
-                                            unit_obj.insert("coords".to_string(), serde_json::json!({
-                                                "x": x,
-                                                "y": y,
-                                                "idx": idx
-                                            }));
+                                            let x = unit_obj
+                                                .get("x")
+                                                .cloned()
+                                                .unwrap_or(serde_json::json!(0));
+                                            let y = unit_obj
+                                                .get("y")
+                                                .cloned()
+                                                .unwrap_or(serde_json::json!(0));
+                                            let idx = unit_obj
+                                                .get("idx")
+                                                .cloned()
+                                                .unwrap_or(serde_json::json!(0));
+                                            unit_obj.insert(
+                                                "coords".to_string(),
+                                                serde_json::json!({
+                                                    "x": x,
+                                                    "y": y,
+                                                    "idx": idx
+                                                }),
+                                            );
                                         }
                                         extracted_units.push(unit_val.clone());
                                     }
@@ -110,16 +121,25 @@ impl Game {
 
                                 // Inject coords if missing
                                 if !item_obj.contains_key("coords") {
-                                    let x = item_obj.get("x").cloned().unwrap_or(serde_json::json!(0));
-                                    let y = item_obj.get("y").cloned().unwrap_or(serde_json::json!(0));
-                                    let idx = item_obj.get("idx").cloned().unwrap_or(serde_json::json!(0));
-                                    item_obj.insert("coords".to_string(), serde_json::json!({
-                                        "x": x,
-                                        "y": y,
-                                        "idx": idx
-                                    }));
+                                    let x =
+                                        item_obj.get("x").cloned().unwrap_or(serde_json::json!(0));
+                                    let y =
+                                        item_obj.get("y").cloned().unwrap_or(serde_json::json!(0));
+                                    let idx = item_obj
+                                        .get("idx")
+                                        .cloned()
+                                        .unwrap_or(serde_json::json!(0));
+                                    item_obj.insert(
+                                        "coords".to_string(),
+                                        serde_json::json!({
+                                            "x": x,
+                                            "y": y,
+                                            "idx": idx
+                                        }),
+                                    );
                                 }
-                                if let Some(idx_val) = item_obj.get("idx").and_then(|i| i.as_i64()) {
+                                if let Some(idx_val) = item_obj.get("idx").and_then(|i| i.as_i64())
+                                {
                                     obj.insert(idx_val.to_string(), item);
                                 }
                             }
@@ -138,18 +158,23 @@ impl Game {
         // Append extracted units to their respective tribes
         if !extracted_units.is_empty() {
             if let Some(root_obj) = value.as_object_mut() {
-                let tribes_val = root_obj.entry("tribes").or_insert_with(|| serde_json::json!({}));
+                let tribes_val = root_obj
+                    .entry("tribes")
+                    .or_insert_with(|| serde_json::json!({}));
                 if let Some(tribes_obj) = tribes_val.as_object_mut() {
                     for unit in extracted_units {
                         if let Some(owner) = unit.get("owner").and_then(|o| o.as_i64()) {
-                            let tribe_val = tribes_obj.entry(owner.to_string()).or_insert_with(|| {
-                                serde_json::json!({
-                                    "id": owner,
-                                    "type": 0
-                                })
-                            });
+                            let tribe_val =
+                                tribes_obj.entry(owner.to_string()).or_insert_with(|| {
+                                    serde_json::json!({
+                                        "id": owner,
+                                        "type": 0
+                                    })
+                                });
                             if let Some(tribe_obj) = tribe_val.as_object_mut() {
-                                let units_arr = tribe_obj.entry("units").or_insert_with(|| serde_json::json!([]));
+                                let units_arr = tribe_obj
+                                    .entry("units")
+                                    .or_insert_with(|| serde_json::json!([]));
                                 if let Some(arr) = units_arr.as_array_mut() {
                                     arr.push(unit);
                                 }
@@ -229,7 +254,10 @@ impl Game {
                             .cities
                             .iter()
                             .min_by_key(|candidate| {
-                                (get_chebyshev_distance(idx, candidate.idx, map_size), candidate.idx)
+                                (
+                                    get_chebyshev_distance(idx, candidate.idx, map_size),
+                                    candidate.idx,
+                                )
                             })
                             .is_some_and(|nearest| nearest.idx == city.idx)
                     })
@@ -733,7 +761,11 @@ impl Game {
             undos.push(actions::sanctuary_attract(state, new_pov));
             // Rules v123 (Polytopia-Bot plan 11, rows B13 and B14): after the income, which read the stored levels,
             // the mover's Windmills, Sawmills, Forges and Markets catch up with their neighbours.
-            undos.push(crate::actions::structure::refresh_production_levels(state, new_pov));
+            undos.push(crate::actions::structure::refresh_production_levels(
+                state, new_pov,
+            ));
+            // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): Fungi grow after the income too.
+            undos.push(actions::fungi_growth(state, new_pov));
         }
         // Rules v123 (Polytopia-Bot plan 11, row E5): cities that gained enough population off their turn level up now.
         undos.push(crate::actions::city::start_level_ups(state, new_pov));
@@ -789,7 +821,9 @@ impl Game {
         // Rules v123 (plan 11, row E5): if the capital vision explored, the routes and the connections of the player
         // who ended the turn are updated, as after any action that explores.
         if Self::explored_count(state) != explored_before {
-            undos.push(actions::connection::update_capital_connections(state, active_pov));
+            undos.push(actions::connection::update_capital_connections(
+                state, active_pov,
+            ));
         }
         // Rules v123 (plan 11, row B9): the game remembers earned monuments after End Turn too.
         undos.push(crate::settings::tasks::remember_monuments(state));

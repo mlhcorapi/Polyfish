@@ -30,7 +30,8 @@ impl Move for DisbandMove {
     ) -> Result<MoveResult, String> {
         let target = self.src_index;
         // Find unit
-        let unit_owner = state.tiles
+        let unit_owner = state
+            .tiles
             .get(&target)
             .and_then(|t| t._unit_owner_id)
             .unwrap_or(0);

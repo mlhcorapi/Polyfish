@@ -35,7 +35,8 @@ mod tests {
     fn step_with_no_unit_at_source_errs() {
         let mut state = setup_state(10);
 
-        let result = StepMove::new(12, 13).execute(&mut state, crate::moves::MoveExecution::INTERNAL);
+        let result =
+            StepMove::new(12, 13).execute(&mut state, crate::moves::MoveExecution::INTERNAL);
 
         assert!(
             result.is_err(),
@@ -48,7 +49,8 @@ mod tests {
     fn grow_forest_without_stars_errs_and_leaves_terrain_alone() {
         let mut state = setup_state(2);
 
-        let result = GrowForestMove::new(12).execute(&mut state, crate::moves::MoveExecution::INTERNAL);
+        let result =
+            GrowForestMove::new(12).execute(&mut state, crate::moves::MoveExecution::INTERNAL);
 
         assert!(result.is_err(), "unaffordable GrowForest must Err");
         assert_eq!(
@@ -63,7 +65,8 @@ mod tests {
     fn grow_forest_with_stars_succeeds() {
         let mut state = setup_state(5);
 
-        let result = GrowForestMove::new(12).execute(&mut state, crate::moves::MoveExecution::INTERNAL);
+        let result =
+            GrowForestMove::new(12).execute(&mut state, crate::moves::MoveExecution::INTERNAL);
 
         assert!(result.is_ok());
         assert_eq!(state.tiles[&12].terrain_type, TerrainType::Forest);

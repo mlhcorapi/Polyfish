@@ -625,50 +625,7 @@ pub fn process_start_turn_effects(state: &mut GameState, player_id: PlayerId) ->
         }
     }
 
-    // 2. Fungi growth. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's start of turn for a
-    // `patina` building: at the start of its owner's turn, a Fungi's level moves one step at a time to its age in turns
-    // (its growth rate is 1), at most 1, or 2 while the owner has Recycling (Microbes); each step gives or takes 1
-    // population from the city that rules the tile. Polyfish counts the game's level 0 as 1. Before, the second level
-    // waited for the turn after Recycling's research and was never lost.
-    if state.settings.turn > 0 {
-        let microbes = state.tribes.get(&player_id).is_some_and(|t| {
-            crate::settings::technology::has_technology(&t.tech_vanilla, TechnologyType::Recycling)
-        });
-        let turn = state.settings.turn;
-        let steps: Vec<(i32, i32)> = state
-            .structures
-            .iter()
-            .filter_map(|(&idx, s)| {
-                let s = s.as_ref().filter(|s| s.structure_type == StructureType::Fungi)?;
-                if state.tiles.get(&idx).is_none_or(|t| t.owner != player_id) {
-                    return None;
-                }
-                let target = 1 + (turn - s.founded).clamp(0, 1 + microbes as i32);
-                (target != s.level).then_some((idx, target - s.level))
-            })
-            .collect();
-        for (f_idx, delta) in steps {
-            if let Some(structure) = state.structures.get_mut(&f_idx).and_then(|s| s.as_mut()) {
-                structure.level += delta;
-                undos.push(Box::new(move |s: &mut GameState| {
-                    if let Some(st) = s.structures.get_mut(&f_idx).and_then(|x| x.as_mut()) {
-                        st.level -= delta;
-                    }
-                }));
-            }
-            let city = state
-                .tiles
-                .get(&f_idx)
-                .and_then(|t| t.ruling_city_coords)
-                .map(|c| c.idx)
-                .filter(|&c| crate::functions::get_city_at(state, c).is_some());
-            if let Some(city) = city {
-                for _ in 0..delta.abs() {
-                    undos.push(crate::actions::city::add_population(state, city, delta.signum()));
-                }
-            }
-        }
-    }
+    // 2. Fungi growth: after the income, in `fungi_growth`.
 
     // No Polaris start-of-turn hook: its ice spread is driven by unit movement
     // (SkillType::AutoFreeze in units::step_unit) and its income by IceBank.
@@ -690,7 +647,9 @@ pub fn sanctuary_attract(state: &mut GameState, player_id: PlayerId) -> UndoCall
     let mut spawns = Vec::new();
     let width = state.settings.size;
     for (&idx, structure_opt) in state.structures.iter() {
-        let Some(structure) = structure_opt else { continue };
+        let Some(structure) = structure_opt else {
+            continue;
+        };
         if structure.structure_type != StructureType::Sanctuary
             || state.tiles.get(&idx).is_none_or(|t| t.owner != player_id)
             || (state.settings.turn - structure.founded) % 2 != 0
@@ -698,25 +657,32 @@ pub fn sanctuary_attract(state: &mut GameState, player_id: PlayerId) -> UndoCall
             continue;
         }
         let (x, y) = (idx % width, idx / width);
-        let target = (-1..=1)
-            .flat_map(|dx| (-1..=1).map(move |dy| (x + dx, y + dy)))
-            .filter(|&(nx, ny)| nx >= 0 && ny >= 0 && nx < width && ny < width)
-            .map(|(nx, ny)| ny * width + nx)
-            .find(|&a_idx| {
-                state
-                    .tiles
-                    .get(&a_idx)
-                    .is_some_and(|t| t.owner == player_id && t.terrain_type == TerrainType::Forest)
-                    && state.resources.get(&a_idx).and_then(|r| r.as_ref()).is_none()
-                    && crate::functions::get_structure_at(state, a_idx).is_none()
-            });
+        let target =
+            (-1..=1)
+                .flat_map(|dx| (-1..=1).map(move |dy| (x + dx, y + dy)))
+                .filter(|&(nx, ny)| nx >= 0 && ny >= 0 && nx < width && ny < width)
+                .map(|(nx, ny)| ny * width + nx)
+                .find(|&a_idx| {
+                    state.tiles.get(&a_idx).is_some_and(|t| {
+                        t.owner == player_id && t.terrain_type == TerrainType::Forest
+                    }) && state
+                        .resources
+                        .get(&a_idx)
+                        .and_then(|r| r.as_ref())
+                        .is_none()
+                        && crate::functions::get_structure_at(state, a_idx).is_none()
+                });
         if let Some(spawn_idx) = target {
             spawns.push(spawn_idx);
         }
     }
     let mut undos: Vec<UndoCallback> = Vec::new();
     for spawn_idx in spawns {
-        undos.push(crate::actions::resource::create_resource(state, spawn_idx, ResourceType::Game));
+        undos.push(crate::actions::resource::create_resource(
+            state,
+            spawn_idx,
+            ResourceType::Game,
+        ));
     }
     chain_undos(undos)
 }
@@ -745,7 +711,9 @@ pub fn grow_units(state: &mut GameState, player_id: PlayerId) -> UndoCallback {
         .map(|t| {
             t.units
                 .iter()
-                .filter(|u| u.passenger_type.is_none() && crate::functions::has_skill(u, SkillType::Grow))
+                .filter(|u| {
+                    u.passenger_type.is_none() && crate::functions::has_skill(u, SkillType::Grow)
+                })
                 .filter_map(|u| {
                     grows_into(u.unit_type)
                         .filter(|&(_, rate)| turn - u.created_turn >= rate)
@@ -763,11 +731,64 @@ pub fn grow_units(state: &mut GameState, player_id: PlayerId) -> UndoCallback {
     chain_undos(undos)
 }
 
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's start of turn for a `patina` building,
+/// after the income (which reads the levels before it): a Fungi's level moves one step at a time to its age in turns
+/// (growth rate 1), at most 1, or 2 while the owner has Recycling (Microbes); each step gives or takes 1 population from
+/// the city that rules the tile. Polyfish counts the game's level 0 as 1. Not on turn 0.
+pub fn fungi_growth(state: &mut GameState, player_id: PlayerId) -> UndoCallback {
+    let mut undos: Vec<UndoCallback> = Vec::new();
+    let microbes = state.tribes.get(&player_id).is_some_and(|t| {
+        crate::settings::technology::has_technology(&t.tech_vanilla, TechnologyType::Recycling)
+    });
+    let turn = state.settings.turn;
+    let steps: Vec<(i32, i32)> = state
+        .structures
+        .iter()
+        .filter_map(|(&idx, s)| {
+            let s = s
+                .as_ref()
+                .filter(|s| s.structure_type == StructureType::Fungi)?;
+            if state.tiles.get(&idx).is_none_or(|t| t.owner != player_id) {
+                return None;
+            }
+            let target = 1 + (turn - s.founded).clamp(0, 1 + microbes as i32);
+            (target != s.level).then_some((idx, target - s.level))
+        })
+        .collect();
+    for (f_idx, delta) in steps {
+        if let Some(structure) = state.structures.get_mut(&f_idx).and_then(|s| s.as_mut()) {
+            structure.level += delta;
+            undos.push(Box::new(move |s: &mut GameState| {
+                if let Some(st) = s.structures.get_mut(&f_idx).and_then(|x| x.as_mut()) {
+                    st.level -= delta;
+                }
+            }));
+        }
+        let city = state
+            .tiles
+            .get(&f_idx)
+            .and_then(|t| t.ruling_city_coords)
+            .map(|c| c.idx)
+            .filter(|&c| crate::functions::get_city_at(state, c).is_some());
+        if let Some(city) = city {
+            for _ in 0..delta.abs() {
+                undos.push(crate::actions::city::add_population(
+                    state,
+                    city,
+                    delta.signum(),
+                ));
+            }
+        }
+    }
+    chain_undos(undos)
+}
+
 /// Whether a unit can rest at the end of its owner's turn (polytopia-sim's `can_recover`): no leader (not a tail
 /// segment), hurt or poisoned, and it neither moved nor attacked and is not frozen.
 fn can_recover(unit: &UnitState) -> bool {
     unit.parent_unit_idx.is_none()
-        && (unit.health < crate::functions::get_unit_max_health(unit) || unit.effects.contains(&UnitEffect::Poison))
+        && (unit.health < crate::functions::get_unit_max_health(unit)
+            || unit.effects.contains(&UnitEffect::Poison))
         && !unit.moved
         && !unit.attacked
         && !unit.effects.contains(&UnitEffect::Frozen)
@@ -785,7 +806,8 @@ fn heal_options(state: &GameState, player: PlayerId, at: i32, include_center: bo
         .filter(|&c| {
             crate::functions::get_true_unit_at(state, c).is_some_and(|u| {
                 u.owner == player
-                    && (u.health < crate::functions::get_unit_max_health(u) || u.effects.contains(&UnitEffect::Poison))
+                    && (u.health < crate::functions::get_unit_max_health(u)
+                        || u.effects.contains(&UnitEffect::Poison))
             })
         })
         .collect()
@@ -805,7 +827,9 @@ fn end_of_turn_heals(state: &mut GameState, me: PlayerId) -> UndoCallback {
     let tiles = state.settings.size * state.settings.size;
     let mut queue: Vec<Step> = Vec::new();
     for at in 0..tiles {
-        if crate::functions::get_true_unit_at(state, at).is_some_and(|u| u.owner == me && can_recover(u)) {
+        if crate::functions::get_true_unit_at(state, at)
+            .is_some_and(|u| u.owner == me && can_recover(u))
+        {
             queue.push(Step::Rest(at));
         }
         let own_mycelium = state.tiles.get(&at).is_some_and(|t| t.owner == me)
@@ -836,8 +860,14 @@ fn end_of_turn_heals(state: &mut GameState, me: PlayerId) -> UndoCallback {
         let Some(owner) = crate::functions::get_true_unit_at(state, at).map(|u| u.owner) else {
             continue;
         };
-        if let Some(unit_idx) = state.tribes.get(&owner).and_then(|t| t.units.iter().position(|u| u.coords.idx == at)) {
-            undos.push(crate::actions::units::heal_unit(state, owner, unit_idx, amount));
+        if let Some(unit_idx) = state
+            .tribes
+            .get(&owner)
+            .and_then(|t| t.units.iter().position(|u| u.coords.idx == at))
+        {
+            undos.push(crate::actions::units::heal_unit(
+                state, owner, unit_idx, amount,
+            ));
         }
     }
     chain_undos(undos)

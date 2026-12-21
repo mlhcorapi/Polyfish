@@ -46,8 +46,11 @@ pub fn generate_unit_action_moves_for_unit(
         return;
     }
 
-    // Disband
-    if technology::has_technology(&tribe.tech_vanilla, TechnologyType::FreeSpirit) {
+    // Disband. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): not a tail segment (polytopia-sim's disband
+    // needs a unit with no leader).
+    if unit.parent_unit_idx.is_none()
+        && technology::has_technology(&tribe.tech_vanilla, TechnologyType::FreeSpirit)
+    {
         moves.push(Box::new(DisbandMove::new(idx)));
     }
 

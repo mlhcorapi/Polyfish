@@ -1,11 +1,11 @@
 //! City-related actions (population, territory)
 
-use crate::{PlayerId, StructureType};
 use crate::actions::discovery::discover_tiles;
 use crate::actions::{UndoCallback, chain_undos};
 use crate::coords::Coords;
 use crate::functions::get_structure_type_at;
 use crate::states::GameState;
+use crate::{PlayerId, StructureType};
 
 /// Add population to a city
 ///
@@ -321,7 +321,8 @@ pub fn capture_city(state: &mut GameState, tile_idx: i32) -> Result<UndoCallback
                 } else {
                     "City"
                 }
-            ).into();
+            )
+            .into();
 
             // Ownership of the city tile itself is transferred by the
             // `claim_territory` call below, so that its 20 points move with it.
