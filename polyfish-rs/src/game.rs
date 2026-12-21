@@ -1,5 +1,8 @@
 // Modified in the mlhcorapi/Polyfish fork, 2026-12-16: play and simulate paths bump counters under the `op-counters` feature.
 // Modified 2026-12-17 (Polytopia-Bot plan amendment 14): the counter is a span, timed as self-time when profiling.
+// Modified 2026-12-20 (Polytopia-Bot plan 13, S1 and S2): state stamps (fresh on every change made here, restored by no
+// undo), `clone_for_mcts` restamps, and the kept-decision module; `new`, `post_load` and `decision` name an unnamed
+// state.
 //! Main Game struct
 //!
 //! This is the primary interface for running the Polytopia simulation.
@@ -21,7 +24,9 @@ use std::fs;
 use std::path::Path;
 
 mod decision;
+mod kept;
 pub use decision::{Action, ActionError, Decision, TurnRotation};
+pub use kept::{KeptDecision, StateStamp, set_shadow, shadow};
 
 /// Starting owner ID (first player)
 pub const STARTING_OWNER_ID: PlayerId = 1;
@@ -74,7 +79,9 @@ impl Game {
     pub fn new() -> Self {
         let mut state = GameState::default();
         state.initial_seed = state.settings.seed;
-        Self { state }
+        let mut game = Self { state };
+        game.restamp(); // a new state gets a name (plan 13)
+        game
     }
 
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
@@ -270,6 +277,9 @@ impl Game {
         // first action on an imported state).
         let _ = crate::settings::tasks::remember_monuments(&mut self.state);
         let _ = crate::settlement::record_observation(&mut self.state);
+
+        // 6. A loaded state is a new state: a fresh name (plan 13).
+        self.restamp();
     }
 
     /// Serialize game state to JSON
@@ -291,6 +301,7 @@ impl Game {
     pub fn clone_for_mcts(&self, pov_id: PlayerId) -> Self {
         let mut cloned = self.clone(); // Fast direct clone
         cloned.state.obscure_fog(pov_id);
+        cloned.restamp(); // a different state from the original (plan 13)
 
         // `obscure_fog` blanks tiles but leaves every tribe's `explorers` intact,
         // so an in-tree opponent would generate moves against terrain, owners and
@@ -340,6 +351,7 @@ impl Game {
         if self.state.settings._game_over {
             return None;
         }
+        self.restamp(); // any change made here gives the state a new name (plan 13)
 
         self.state.settings._are_you_sure = true;
         let mover = self.state.settings.current_player_turn_id;
@@ -439,6 +451,7 @@ impl Game {
             mem_undo(s);
             undo(s);
             let _ = crate::settlement::record_observation(s);
+            s._stamp = StateStamp::fresh(); // an undo is not exact (discoveries stay), so a new name (plan 13)
         }))
     }
 
@@ -467,6 +480,9 @@ impl Game {
         if self.state.settings._game_over {
             return None;
         }
+        // Any change made here gives the state a new name; `simulate_index` and `simulate_kept` then set the path
+        // stamp (plan 13).
+        self.restamp();
 
         // NOTE: We deliberately do NOT set _are_you_sure = true here
         // This prevents exploration during MCTS simulations
@@ -506,6 +522,7 @@ impl Game {
                     undo(s);
                 }
                 s.settings._recent_moves = old_recent_moves;
+                s._stamp = StateStamp::fresh(); // plan 13: an undone state gets a new name
             }) as UndoCallback
         } else if game_move.move_type() == MoveType::Resign {
             let res = game_move
@@ -519,6 +536,7 @@ impl Game {
                 end_undo(s);
                 move_undo(s);
                 s.settings._recent_moves = old_recent_moves;
+                s._stamp = StateStamp::fresh(); // plan 13: an undone state gets a new name
             }) as UndoCallback
         } else {
             let result = game_move.execute(&mut self.state, MoveExecution::INTERNAL);
@@ -557,6 +575,7 @@ impl Game {
                 vision_undo(s);
                 discover_undo(s);
                 move_undo(s);
+                s._stamp = StateStamp::fresh(); // plan 13: an undone state gets a new name
             }) as UndoCallback
         };
 

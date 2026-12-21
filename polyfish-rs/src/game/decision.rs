@@ -1,3 +1,6 @@
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-20 (Polytopia-Bot plan 13, S1 and S2): a decision keeps its state's
+// stamp (naming an unnamed state first), a simulated child gets the path stamp, and `ActionError::StaleDecision` refuses
+// a kept list from another state.
 use super::Game;
 use crate::actions::UndoCallback;
 use crate::moves::{Move, ResignMove};
@@ -21,6 +24,9 @@ pub enum ActionError {
     AmbiguousAction,
     #[error("the engine could not execute the legal action")]
     ExecutionFailed,
+    /// Added in the mlhcorapi/Polyfish fork (plan 13): a kept list applied to a state it was not built from.
+    #[error("the kept legal list belongs to another state")]
+    StaleDecision,
 }
 
 /// A game borrowed together with its current legal move list.
@@ -57,6 +63,7 @@ pub enum ActionError {
 pub struct Decision<'game> {
     game: &'game mut Game,
     moves: Vec<Box<dyn Move>>,
+    stamp: super::StateStamp,
 }
 
 impl Game {
@@ -87,8 +94,14 @@ impl Game {
 
     /// Borrow the current game and generate its legal moves once.
     pub fn decision(&mut self) -> Decision<'_> {
+        self.name_if_unnamed(); // so that `simulate_index` gives the child a path stamp from a name (plan 13)
         let moves = self.decision_moves();
-        Decision { game: self, moves }
+        let stamp = self.state._stamp;
+        Decision {
+            game: self,
+            moves,
+            stamp,
+        }
     }
 
     /// Apply a legal action. Undo in reverse order on this game's state.
@@ -158,9 +171,13 @@ impl Decision<'_> {
             return Err(ActionError::GameOver);
         }
         let selected = self.moves.get(index).ok_or(ActionError::IllegalAction)?;
-        self.game
+        let undo = self
+            .game
             .simulate_generated_with_rotation(selected.as_ref(), Some(rotation))
-            .ok_or(ActionError::ExecutionFailed)
+            .ok_or(ActionError::ExecutionFailed)?;
+        // The child's stamp names the path (plan 13): the same state and index always give the same stamp.
+        self.game.state._stamp = self.stamp.child(index, rotation);
+        Ok(undo)
     }
 
     fn resolve(&self, action: &Action) -> Result<usize, ActionError> {

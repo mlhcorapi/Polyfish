@@ -1,6 +1,7 @@
 // Added in the mlhcorapi/Polyfish fork, 2026-12-16: operation counters for search-cost reporting.
 // Extended 2026-12-17 (Polytopia-Bot plan amendment 14): copies, evaluations, move scorings and search iterations,
 // self-time profiling, and a priced stop meter, after MAGAT's `magat.meter.Meter`.
+// Extended 2026-12-20 (Polytopia-Bot plan 13, amendment 2, section 15.2): list building's time by family, when profiling.
 //! Thread-local counts of the operations a search pays for, their self-time when profiling, and an optional
 //! priced budget that the Expert and heuristic MCTS searches stop on.
 //!
@@ -37,8 +38,45 @@ pub const KINDS: usize = 7;
 /// Their names, in index order.
 pub const NAMES: [&str; KINDS] = ["legal", "play", "simulate", "copy", "eval", "score", "iteration"];
 
+/// The families of `moves::generate_legal_moves`, in its own order (plan 13, S3's profile). Timed only while
+/// [`set_families`] is on, apart from [`set_profile`], so the kinds' profile never carries the laps' cost. They are
+/// not kinds: no count, price or record changes.
+pub const FAMILIES: usize = 11;
+/// Their names, in index order.
+pub const FAMILY_NAMES: [&str; FAMILIES] = [
+    "rewards",
+    "setup",
+    "captures",
+    "unit_actions",
+    "attacks",
+    "steps",
+    "summons",
+    "upgrades",
+    "economy",
+    "econ_abilities",
+    "diplomacy",
+];
+pub const F_REWARDS: usize = 0;
+/// The End Turn entry and the occupied-tiles index.
+pub const F_SETUP: usize = 1;
+pub const F_CAPTURES: usize = 2;
+pub const F_UNIT_ACTIONS: usize = 3;
+pub const F_ATTACKS: usize = 4;
+pub const F_STEPS: usize = 5;
+pub const F_SUMMONS: usize = 6;
+pub const F_UPGRADES: usize = 7;
+pub const F_ECONOMY: usize = 8;
+pub const F_ECON_ABILITIES: usize = 9;
+pub const F_DIPLOMACY: usize = 10;
+
 thread_local! {
     static COUNTS: [Cell<u64>; KINDS] = const { [const { Cell::new(0) }; KINDS] };
+    static FAMILY_NANOS: [Cell<u64>; FAMILIES] = const { [const { Cell::new(0) }; FAMILIES] };
+    static FAMILY_MOVES: [Cell<u64>; FAMILIES] = const { [const { Cell::new(0) }; FAMILIES] };
+    static FAMILY_LAPS: [Cell<u64>; FAMILIES] = const { [const { Cell::new(0) }; FAMILIES] };
+    static FAMILIES_ON: Cell<bool> = const { Cell::new(false) };
+    /// While a profiled list is being built: when the last family ended, and how many moves the list had then.
+    static LAP: Cell<Option<(Instant, usize)>> = const { Cell::new(None) };
     static NANOS: [Cell<u64>; KINDS] = const { [const { Cell::new(0) }; KINDS] };
     static PROFILE: Cell<bool> = const { Cell::new(false) };
     /// Open spans' child time, innermost last.
@@ -114,10 +152,102 @@ pub fn snapshot() -> OpCounts {
     OpCounts::from_array(counts_array())
 }
 
-/// Set this thread's counts and nanoseconds to zero.
+/// Set this thread's counts and nanoseconds to zero, the families' too.
 pub fn reset() {
     COUNTS.with(|c| c.iter().for_each(|x| x.set(0)));
     NANOS.with(|c| c.iter().for_each(|x| x.set(0)));
+    FAMILY_NANOS.with(|c| c.iter().for_each(|x| x.set(0)));
+    FAMILY_MOVES.with(|c| c.iter().for_each(|x| x.set(0)));
+    FAMILY_LAPS.with(|c| c.iter().for_each(|x| x.set(0)));
+}
+
+/// Turn the families' timing on or off for this thread.
+pub fn set_families(on: bool) {
+    FAMILIES_ON.with(|p| p.set(on));
+}
+
+/// This thread's list-building nanoseconds per family since the last [`reset`] (zero unless [`set_families`] is on).
+/// Each is the time from the previous family's end to its own, so the families together cover a list's building,
+/// less the span around it; each lap's own cost is in it (see [`family_lap_overhead_ns`]).
+pub fn family_nanos() -> [u64; FAMILIES] {
+    FAMILY_NANOS.with(|c| std::array::from_fn(|k| c[k].get()))
+}
+
+/// This thread's moves listed per family since the last [`reset`] (zero unless [`set_families`] is on).
+pub fn family_moves() -> [u64; FAMILIES] {
+    FAMILY_MOVES.with(|c| std::array::from_fn(|k| c[k].get()))
+}
+
+/// This thread's laps per family since the last [`reset`]: once per list for most, once per unit for the four unit
+/// families (zero unless [`set_families`] is on).
+pub fn family_laps() -> [u64; FAMILIES] {
+    FAMILY_LAPS.with(|c| std::array::from_fn(|k| c[k].get()))
+}
+
+/// A list's building starts (`moves` already listed): its families are timed from here while profiling.
+#[inline]
+pub(crate) fn families_start(moves: usize) {
+    if FAMILIES_ON.with(Cell::get) {
+        LAP.with(|l| l.set(Some((Instant::now(), moves))));
+    }
+}
+
+/// Family `family` ends with `moves` listed: its time and moves since the last lap are added to it.
+#[inline]
+pub(crate) fn family_lap(family: usize, moves: usize) {
+    LAP.with(|l| {
+        if let Some((t, m)) = l.get() {
+            let now = Instant::now();
+            FAMILY_NANOS.with(|c| c[family].set(c[family].get() + (now - t).as_nanos() as u64));
+            FAMILY_MOVES.with(|c| c[family].set(c[family].get() + moves.saturating_sub(m) as u64));
+            FAMILY_LAPS.with(|c| c[family].set(c[family].get() + 1));
+            l.set(Some((now, moves)));
+        }
+    });
+}
+
+/// The list is built: no more laps until the next one starts.
+#[inline]
+pub(crate) fn families_end() {
+    LAP.with(|l| l.set(None));
+}
+
+/// Times a list's families from its creation to its drop (every return of the generator ends the laps).
+pub(crate) struct Families;
+
+impl Drop for Families {
+    fn drop(&mut self) {
+        families_end();
+    }
+}
+
+/// Starts timing a list's families (`moves` already listed) until the returned guard drops.
+#[inline]
+pub(crate) fn families(moves: usize) -> Families {
+    families_start(moves);
+    Families
+}
+
+/// What one family lap costs, in nanoseconds, over `n` laps on this thread (the timing's own cost per lap, to be
+/// subtracted by whoever reports the families). It leaves no trace: the families' sums and the switch are restored.
+pub fn family_lap_overhead_ns(n: usize) -> f64 {
+    let fnanos = family_nanos();
+    let fmoves = family_moves();
+    let flaps = family_laps();
+    let was = FAMILIES_ON.with(Cell::get);
+    set_families(true);
+    families_start(0);
+    let t0 = Instant::now();
+    for _ in 0..n {
+        family_lap(F_REWARDS, 0);
+    }
+    let per = t0.elapsed().as_nanos() as f64 / n.max(1) as f64;
+    families_end();
+    FAMILY_NANOS.with(|c| c.iter().zip(fnanos).for_each(|(x, v)| x.set(v)));
+    FAMILY_MOVES.with(|c| c.iter().zip(fmoves).for_each(|(x, v)| x.set(v)));
+    FAMILY_LAPS.with(|c| c.iter().zip(flaps).for_each(|(x, v)| x.set(v)));
+    set_families(was);
+    per
 }
 
 /// Turn self-time profiling on or off for this thread.
@@ -280,6 +410,36 @@ mod tests {
         assert!(!exhausted());
         assert_eq!(snapshot().copies, 2);
         assert_eq!(snapshot().evals, 1);
+    }
+
+    #[test]
+    fn families_are_timed_only_while_switched_on() {
+        reset();
+        set_families(false);
+        set_profile(true);
+        families_start(0);
+        family_lap(F_STEPS, 3);
+        families_end();
+        set_profile(false);
+        assert_eq!(family_moves(), [0; FAMILIES]);
+        set_families(true);
+        families_start(1);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        family_lap(F_STEPS, 4);
+        family_lap(F_DIPLOMACY, 4);
+        families_end();
+        family_lap(F_ECONOMY, 9);
+        set_families(false);
+        assert_eq!(family_moves()[F_STEPS], 3);
+        assert_eq!(family_laps()[F_STEPS], 1);
+        assert_eq!(family_laps()[F_DIPLOMACY], 1);
+        assert_eq!(family_laps()[F_ECONOMY], 0);
+        assert_eq!(family_moves()[F_DIPLOMACY], 0);
+        assert_eq!(family_moves()[F_ECONOMY], 0);
+        assert!(family_nanos()[F_STEPS] >= 2_000_000);
+        assert_eq!(snapshot(), OpCounts::default());
+        assert!(family_lap_overhead_ns(100) >= 0.0);
+        assert_eq!(family_moves()[F_STEPS], 3);
     }
 
     #[test]
