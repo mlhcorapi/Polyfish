@@ -98,7 +98,8 @@ fn seat(tribe: TribeType, owner: i32, capital: Coords) -> Seat {
         TribeType::Polaris => Some(TechnologyType::Frostwork),
         TribeType::Cymanti => Some(TechnologyType::Farming),
         TribeType::Elyrion => Some(TechnologyType::ForestMagic),
-        TribeType::Aquarion => Some(TechnologyType::Riding),
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, decision B): Aqua Base (Riding before).
+        TribeType::Aquarion => Some(TechnologyType::AquaBase),
         _ => None,
     };
     if let Some(t) = tech_type {

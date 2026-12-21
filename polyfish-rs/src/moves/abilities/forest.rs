@@ -209,8 +209,11 @@ pub fn generate_forest_moves(state: &GameState, moves: &mut Vec<Box<dyn Move>>) 
 
     let has_clear = !is_elyrion && has_technology(&tribe.tech_vanilla, TechnologyType::Forestry);
     let has_grow = has_technology(&tribe.tech_vanilla, TechnologyType::Spiritualism);
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): Aquarion has Fertilize in Burn Forest's place
+    // (polytopia-sim's `improvement_overrides`; a build, `moves::build`).
     let has_burn = !is_elyrion
         && tribe.tribe_type != crate::types::TribeType::Cymanti
+        && tribe.tribe_type != crate::types::TribeType::Aquarion
         && has_technology(&tribe.tech_vanilla, TechnologyType::Construction);
 
     if !has_clear && !has_grow && !has_burn {

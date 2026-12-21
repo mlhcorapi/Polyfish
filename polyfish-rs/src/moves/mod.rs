@@ -442,6 +442,8 @@ fn generate_econ_moves(state: &GameState, occupied: &OccupiedTiles, moves: &mut 
 
     // Generate build moves
     crate::moves::build::generate_build_moves_with_occupancy(state, occupied, moves);
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): the Canal, under the player's units.
+    crate::moves::build::generate_canal_moves(state, moves);
 
     // Generate forest moves (Clear/Grow/Burn)
     crate::moves::abilities::forest::generate_forest_moves(state, moves);

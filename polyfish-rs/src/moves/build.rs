@@ -181,6 +181,10 @@ pub(super) fn generate_build_moves_with_occupancy(
             }
         }
 
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): Aqua Base's Pontoon lets a building that needs a field
+        // stand on water or ocean (polytopia-sim's `requirement_met`), except a Road, a Temple and a Canal.
+        let pontoon = has_pontoon(tribe);
+
         // Structures rewarded from tasks.
         // Rules v123 (Polytopia-Bot plan 11, rows B8 and B9): a monument is available once its task is met, now or at
         // any earlier point (`earned_monuments`), and is blocked only by having built it yourself; one standing in a
@@ -245,6 +249,11 @@ pub(super) fn generate_build_moves_with_occupancy(
 
                 // 2. Terrain-based structures
                 for &(struct_type, ref settings) in &unlocked_structures {
+                    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): the Canal is offered under the player's
+                    // units, wherever they stand (`generate_canal_moves`).
+                    if struct_type == StructureType::Canal {
+                        continue;
+                    }
                     if struct_type == StructureType::Algae {
                         // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): Algae is discrete, so a building does
                         // not block it; its `creates` block it on a tile with Algae already or with fruit
@@ -271,7 +280,16 @@ pub(super) fn generate_build_moves_with_occupancy(
                         continue;
                     }
 
-                    if !terrain_allows(&settings.terrain_types, tile) {
+                    if !terrain_allows_for(&settings.terrain_types, tile, pontoon && !NON_PONTOON.contains(&struct_type)) {
+                        continue;
+                    }
+
+                    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): Fertilize creates crop, so a tile that
+                    // has crop already does not take it (polytopia-sim's `can_build_on` for `creates`).
+                    if struct_type == StructureType::Fertilize
+                        && state.resources.get(&idx).and_then(|r| r.as_ref()).map(|r| r.resource_type)
+                            == Some(crate::types::ResourceType::Crop)
+                    {
                         continue;
                     }
 
@@ -325,7 +343,7 @@ pub(super) fn generate_build_moves_with_occupancy(
                 // 3. Monuments (Tasks)
                 if existing_struct.is_none() {
                     for &(struct_type, ref settings) in &pending_monument_structures {
-                        if settings.terrain_types.contains(&tile.terrain_type) {
+                        if terrain_allows_for(&settings.terrain_types, tile, pontoon) {
                             if tribe.built_unique_improvements.contains(&struct_type) {
                                 continue;
                             }
@@ -386,12 +404,68 @@ pub fn terrain_allows(
     terrains: &std::collections::HashSet<TerrainType>,
     tile: &crate::states::TileState,
 ) -> bool {
+    terrain_allows_for(terrains, tile, false)
+}
+
+/// [`terrain_allows`], with the builder's Pontoon (rules v123, Polytopia-Bot plan 11 amendment 3, Aquarion): a list that
+/// holds Field is met by water or ocean too.
+pub fn terrain_allows_for(
+    terrains: &std::collections::HashSet<TerrainType>,
+    tile: &crate::states::TileState,
+    pontoon: bool,
+) -> bool {
     let terrain = tile.terrain_type;
     terrains.contains(&terrain)
         || ((tile.is_algae() || tile.is_flooded())
             && terrain != TerrainType::Forest
             && terrains.contains(&TerrainType::Wetland))
         || (tile.is_flooded() && terrain == TerrainType::Forest && terrains.contains(&TerrainType::Mangrove))
+        || (pontoon
+            && matches!(terrain, TerrainType::Water | TerrainType::Ocean)
+            && terrains.contains(&TerrainType::Field))
+}
+
+/// The buildings Aqua Base's Pontoon does not move onto water (polytopia-sim's `NON_PONTOON`: road, grow forest, temple,
+/// canal).
+const NON_PONTOON: [StructureType; 3] = [StructureType::Road, StructureType::Temple, StructureType::Canal];
+
+/// Whether the tribe has the Pontoon (Aqua Base). Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion).
+pub fn has_pontoon(tribe: &crate::states::TribeState) -> bool {
+    crate::settings::technology::has_technology(&tribe.tech_vanilla, crate::types::TechnologyType::AquaBase)
+}
+
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): the Canal (Waterways), polytopia-sim's `can_build_on` for a
+/// Manual, Freelance, Discrete improvement. It is offered on a field or forest that is not flooded yet, under a unit of
+/// the player (or of a peace partner) that the player sees, whoever owns the tile and whatever stands on it; it costs
+/// nothing. A spent unit can dig one.
+pub fn generate_canal_moves(state: &GameState, moves: &mut Vec<Box<dyn Move>>) {
+    let pov_id = state.settings.current_player_turn_id;
+    let Some(tribe) = state.tribes.get(&pov_id) else { return };
+    if !is_structure_unlocked(tribe, StructureType::Canal) {
+        return;
+    }
+    let settings = crate::settings::structures::get_structure_setting(StructureType::Canal);
+    let mut tiles: Vec<i32> = Vec::new();
+    for (&owner, other) in &state.tribes {
+        if owner != pov_id && !crate::functions::is_at_peace(state, pov_id, owner) {
+            continue;
+        }
+        for unit in &other.units {
+            if owner != pov_id && crate::functions::has_effect(unit, crate::types::UnitEffect::Invisible) {
+                continue;
+            }
+            tiles.push(unit.coords.idx);
+        }
+    }
+    tiles.sort_unstable();
+    tiles.dedup();
+    for idx in tiles {
+        let Some(tile) = state.tiles.get(&idx) else { continue };
+        if tile.is_flooded() || !settings.terrain_types.contains(&tile.terrain_type) {
+            continue;
+        }
+        moves.push(Box::new(BuildMove::new(idx, StructureType::Canal)));
+    }
 }
 
 /// Rules v123 (Polytopia-Bot plan 11, row B3): the direction a bridge on `idx` would span, read from the true terrain

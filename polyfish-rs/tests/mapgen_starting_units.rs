@@ -43,7 +43,7 @@ fn all_playable_tribes_start_with_their_unit_on_their_capital() {
     use UnitType::*;
     let all = [
         (AiMo, MindBender),
-        (Aquarion, Amphibian),
+        (Aquarion, MermaidWarrior),
         (Bardur, Warrior),
         (Elyrion, Warrior),
         (Hoodrick, Archer),
@@ -59,7 +59,7 @@ fn all_playable_tribes_start_with_their_unit_on_their_capital() {
         (Polaris, Mooni),
         (Cymanti, Shaman),
     ];
-    let crowded = [(Aquarion, Amphibian), (Cymanti, Shaman)].repeat(3);
+    let crowded = [(Aquarion, MermaidWarrior), (Cymanti, Shaman)].repeat(3);
     for expected in all.chunks_exact(2).chain([crowded.as_slice()]) {
         let duel = expected.len() == 2;
         let settings = MapGenSettings {

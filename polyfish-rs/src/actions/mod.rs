@@ -6,6 +6,7 @@ pub mod city;
 pub mod connection;
 pub mod diplomacy;
 pub mod discovery;
+pub mod flood;
 pub mod freeze;
 pub mod resource;
 pub mod structure;

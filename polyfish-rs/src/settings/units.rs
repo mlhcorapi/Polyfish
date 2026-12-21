@@ -289,16 +289,18 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
             ..Default::default()
         },
 
-        // Aquarion
+        // Aquarion. Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): polytopia-sim's rules data v28. The Crab,
+        // Amphibian and Tridention swim (Float); the Amphibian loses Fortify and the Crab's defence is 4 (5 before). The
+        // ten Mermaid and sea units are new; each replaces a regular unit for Aquarion (`is_unit_replaced_for_tribe`).
         U::Crab => UnitSetting {
             cost: 10,
             attack: 4.0,
             movement: 2,
-            defense: 5.0,
+            defense: 4.0,
             range: 1,
             health: 40.0,
             is_super: true,
-            skills: skills![S::Escape, S::Static, S::AutoFlood, S::Amphibious],
+            skills: skills![S::Escape, S::Float, S::Static, S::AutoFlood, S::Amphibious],
             tribe_type: TribeType::Aquarion,
             ..Default::default()
         },
@@ -309,7 +311,7 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
             defense: 1.0,
             range: 1,
             health: 10.0,
-            skills: skills![S::Dash, S::Escape, S::Fortify, S::Amphibious],
+            skills: skills![S::Dash, S::Escape, S::Float, S::Amphibious],
             tribe_type: TribeType::Aquarion,
             ..Default::default()
         },
@@ -320,7 +322,128 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
             defense: 1.0,
             range: 2,
             health: 10.0,
-            skills: skills![S::Dash, S::Persist, S::Amphibious],
+            skills: skills![S::Dash, S::Float, S::Persist, S::Amphibious],
+            tribe_type: TribeType::Aquarion,
+            ..Default::default()
+        },
+        U::MermaidWarrior => UnitSetting {
+            cost: 2,
+            attack: 2.0,
+            movement: 1,
+            defense: 2.0,
+            range: 1,
+            health: 10.0,
+            skills: skills![S::Dash, S::Fortify, S::Float, S::Amphibious],
+            tribe_type: TribeType::Aquarion,
+            ..Default::default()
+        },
+        U::MermaidArcher => UnitSetting {
+            cost: 3,
+            attack: 2.0,
+            movement: 1,
+            defense: 1.0,
+            range: 2,
+            health: 10.0,
+            skills: skills![S::Dash, S::Fortify, S::Float, S::Amphibious],
+            tribe_type: TribeType::Aquarion,
+            ..Default::default()
+        },
+        U::MermaidSwordsman => UnitSetting {
+            cost: 5,
+            attack: 3.0,
+            movement: 1,
+            defense: 3.0,
+            range: 1,
+            health: 15.0,
+            skills: skills![S::Dash, S::Float, S::Amphibious],
+            tribe_type: TribeType::Aquarion,
+            ..Default::default()
+        },
+        U::MermaidDefender => UnitSetting {
+            cost: 3,
+            attack: 1.0,
+            movement: 1,
+            defense: 3.0,
+            range: 1,
+            health: 15.0,
+            skills: skills![S::Fortify, S::Float, S::Amphibious],
+            tribe_type: TribeType::Aquarion,
+            ..Default::default()
+        },
+        // Attack 0 as Polyfish's Cloak (the game's data says 2; neither Cloak attacks).
+        U::MermaidCloak => UnitSetting {
+            cost: 8,
+            attack: 0.0,
+            movement: 2,
+            defense: 0.5,
+            range: 1,
+            health: 5.0,
+            skills: skills![
+                S::Hide,
+                S::Infiltrate,
+                S::Dash,
+                S::Scout,
+                S::Creep,
+                S::Float,
+                S::Amphibious,
+                S::Static,
+                S::Stiff
+            ],
+            tribe_type: TribeType::Aquarion,
+            ..Default::default()
+        },
+        U::MermaidDagger => UnitSetting {
+            cost: 2,
+            attack: 2.0,
+            movement: 1,
+            defense: 2.0,
+            range: 1,
+            health: 10.0,
+            skills: skills![S::Dash, S::Surprise, S::Independent, S::Static, S::Float, S::Amphibious],
+            tribe_type: TribeType::Aquarion,
+            ..Default::default()
+        },
+        U::Jelly => UnitSetting {
+            cost: 8,
+            attack: 2.0,
+            movement: 2,
+            defense: 2.0,
+            range: 1,
+            health: 20.0,
+            skills: skills![S::Float, S::Stiff, S::Tentacles, S::Static, S::Water],
+            tribe_type: TribeType::Aquarion,
+            ..Default::default()
+        },
+        U::Shark => UnitSetting {
+            cost: 8,
+            attack: 3.5,
+            movement: 3,
+            defense: 2.0,
+            range: 1,
+            health: 10.0,
+            skills: skills![S::Dash, S::Float, S::Surprise, S::Water],
+            tribe_type: TribeType::Aquarion,
+            ..Default::default()
+        },
+        U::Siren => UnitSetting {
+            cost: 5,
+            attack: 0.0,
+            movement: 1,
+            defense: 1.0,
+            range: 1,
+            health: 10.0,
+            skills: skills![S::HealOthers, S::Convert, S::Float, S::Amphibious, S::Stiff],
+            tribe_type: TribeType::Aquarion,
+            ..Default::default()
+        },
+        U::Aquapult => UnitSetting {
+            cost: 8,
+            attack: 4.0,
+            movement: 2,
+            defense: 0.0,
+            range: 3,
+            health: 10.0,
+            skills: skills![S::Float, S::Drench, S::Water, S::Stiff],
             tribe_type: TribeType::Aquarion,
             ..Default::default()
         },

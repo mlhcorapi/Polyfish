@@ -471,6 +471,19 @@ pub fn build_structure(
         undos.push(build_algae(state, idx));
         return chain_undos(undos);
     }
+    if structure_type == StructureType::Canal {
+        undos.push(build_canal(state, idx));
+        undos.push(sync_sanctuaries_around(state, idx));
+        return chain_undos(undos);
+    }
+    if structure_type == StructureType::Fertilize {
+        undos.push(crate::actions::resource::consume_resource(
+            state,
+            idx,
+            Some(crate::types::ResourceType::Crop),
+        ));
+        return chain_undos(undos);
+    }
 
     // 2. Create structure
     undos.push(create_structure(state, idx, structure_type, 1));
@@ -509,6 +522,18 @@ pub fn build_algae(state: &mut GameState, idx: i32) -> UndoCallback {
     }
     let pov_id = state.settings.current_player_turn_id;
     undos.push(crate::actions::connection::update_capital_connections(state, pov_id));
+    chain_undos(undos)
+}
+
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): the Canal, a Manual, Discrete build with the Flood ability
+/// (polytopia-sim's `build_improvement`): no building is stored; the flood-tile action floods the tile (updating the
+/// builder's connections and giving the unit there the bubble step), then the unit that dug it is spent.
+pub fn build_canal(state: &mut GameState, idx: i32) -> UndoCallback {
+    let pov_id = state.settings.current_player_turn_id;
+    let mut undos = vec![crate::actions::flood::flood_tile_action(state, pov_id, idx)];
+    if let Some((owner, slot)) = crate::actions::flood::unit_slot(state, idx) {
+        undos.push(crate::actions::units::end_unit_turn(state, owner, slot));
+    }
     chain_undos(undos)
 }
 

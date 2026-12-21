@@ -64,6 +64,7 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             tier: Some(0),
             next: vec![Riding, Organization, Climbing, Fishing, Hunting],
             unlocks_unit: Some(UnitType::Warrior),
+            unlocks_special_units: vec![UnitType::MermaidWarrior],
             unlocks_task: vec![
                 TaskType::Explorer,
                 TaskType::Killer,
@@ -130,6 +131,7 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             tier: Some(3),
             requires: Some(Farming),
             unlocks_structure: Some(StructureType::Windmill),
+            unlocks_special_structures: vec![StructureType::Fertilize],
             unlocks_ability: Some(AbilityType::BurnForest),
             explicit_cost: Some(2),
             ..Default::default()
@@ -139,14 +141,14 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             requires: Some(Organization),
             next: vec![Diplomacy],
             unlocks_unit: Some(UnitType::Defender),
-            unlocks_special_units: vec![UnitType::Kiton],
+            unlocks_special_units: vec![UnitType::Kiton, UnitType::MermaidDefender],
             ..Default::default()
         },
         Diplomacy => TechnologySetting {
             tier: Some(3),
             requires: Some(Strategy),
             unlocks_unit: Some(UnitType::Cloak),
-            unlocks_special_units: vec![UnitType::Moth],
+            unlocks_special_units: vec![UnitType::Moth, UnitType::MermaidCloak],
             unlocks_structure: Some(StructureType::Embassy),
             unlocks_other: 1, // capital vision
             ..Default::default()
@@ -171,7 +173,7 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             requires: Some(Mining),
             unlocks_structure: Some(StructureType::Forge),
             unlocks_unit: Some(UnitType::Swordsman),
-            unlocks_special_units: vec![UnitType::Mantis],
+            unlocks_special_units: vec![UnitType::Mantis, UnitType::MermaidSwordsman],
             ..Default::default()
         },
         Meditation => TechnologySetting {
@@ -187,6 +189,7 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             tier: Some(3),
             requires: Some(Meditation),
             unlocks_unit: Some(UnitType::MindBender),
+            unlocks_special_units: vec![UnitType::Siren],
             unlocks_other: 1, // discount
             unlocks_task: vec![TaskType::Genius],
             ..Default::default()
@@ -213,7 +216,7 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             tier: Some(3),
             requires: Some(Sailing),
             unlocks_unit: Some(UnitType::Bomber),
-            unlocks_special_units: vec![UnitType::LivingIsland],
+            unlocks_special_units: vec![UnitType::LivingIsland, UnitType::Jelly],
             ..Default::default()
         },
         Ramming => TechnologySetting {
@@ -243,7 +246,7 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             next: vec![Spiritualism],
             unlocks_unit: Some(UnitType::Archer),
             unlocks_other: 1, // forest def
-            unlocks_special_units: vec![UnitType::Phychi, UnitType::IceArcher],
+            unlocks_special_units: vec![UnitType::Phychi, UnitType::IceArcher, UnitType::MermaidArcher],
             ..Default::default()
         },
         Spiritualism => TechnologySetting {
@@ -268,7 +271,7 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             requires: Some(Forestry),
             unlocks_structure: Some(StructureType::Sawmill),
             unlocks_unit: Some(UnitType::Catapult),
-            unlocks_special_units: vec![UnitType::Exida],
+            unlocks_special_units: vec![UnitType::Exida, UnitType::Aquapult],
             ..Default::default()
         },
 
@@ -366,26 +369,63 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             ..Default::default()
         },
 
-        // Aquarion replacements
-        Spearing => TechnologySetting {
-            replaces_tech: Some(Chivalry),
+        // Aquarion replacements. Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): the game's tree
+        // (polytopia-sim's rules data v28, `tech_overrides`). Aqua Fishing replaces Fishing and leads to Marine Life (in
+        // Sailing's place) and Aquaculture (in Ramming's place); Waterways replaces Roads and Spearing Chivalry. Free
+        // Spirit stays. Aqua Base is a starting technology, in no slot: it gives the Pontoon (a building that needs a
+        // field may stand on water, `moves::build`) and movement on water. Aquarion has no Port, Raft, Scout Ship,
+        // Rammer, Knight, Road or Bridge. Before, Waterways was tier 1 with no buildings, Free Diving replaced Free
+        // Spirit and gave the ocean, and Aquarion started with Riding.
+        AquaBase => TechnologySetting {
+            tier: Some(0),
             tribe_type: Some(TribeType::Aquarion),
-            unlocks_unit: Some(UnitType::Tridention),
+            unlocks_terrain: Some(TerrainType::Water),
             ..Default::default()
         },
-        Waterways => TechnologySetting {
-            replaces_tech: Some(Roads),
-            requires: Some(Riding),
+        // Aqua Fishing unlocks the Fishing harvest (`settings::resources::harvest_tech`) and nothing else.
+        AquaFishing => TechnologySetting {
+            replaces_tech: Some(Fishing),
             tribe_type: Some(TribeType::Aquarion),
+            next: vec![MarineLife, Aquaculture],
             ..Default::default()
         },
-        FreeDiving => TechnologySetting {
-            replaces_tech: Some(FreeSpirit),
+        MarineLife => TechnologySetting {
+            replaces_tech: Some(Sailing),
             tribe_type: Some(TribeType::Aquarion),
-            next: vec![Chivalry],
+            requires: Some(AquaFishing),
+            next: vec![Navigation],
+            unlocks_unit: Some(UnitType::Shark),
             unlocks_terrain: Some(TerrainType::Ocean),
             ..Default::default()
         },
+        Aquaculture => TechnologySetting {
+            replaces_tech: Some(Ramming),
+            tribe_type: Some(TribeType::Aquarion),
+            requires: Some(AquaFishing),
+            next: vec![Aquatism],
+            unlocks_structure: Some(StructureType::Atoll),
+            unlocks_special_structures: vec![StructureType::Aquafarm],
+            ..Default::default()
+        },
+        // Waterways unlocks the Canal and Bubble (`actions::units`).
+        Waterways => TechnologySetting {
+            replaces_tech: Some(Roads),
+            tribe_type: Some(TribeType::Aquarion),
+            requires: Some(Riding),
+            next: vec![Trade],
+            unlocks_structure: Some(StructureType::Canal),
+            ..Default::default()
+        },
+        Spearing => TechnologySetting {
+            replaces_tech: Some(Chivalry),
+            tribe_type: Some(TribeType::Aquarion),
+            requires: Some(FreeSpirit),
+            unlocks_unit: Some(UnitType::Tridention),
+            unlocks_ability: Some(AbilityType::Destroy),
+            ..Default::default()
+        },
+        // In no tribe's tree (the game's data lists it, no tribe's `tech_overrides` uses it).
+        FreeDiving => TechnologySetting::default(),
 
         // Elyrion replacement
         ForestMagic => TechnologySetting {
@@ -523,7 +563,25 @@ pub fn is_unit_replaced_for_tribe(unit: UnitType, tribe: TribeType) -> bool {
                 | U::Dagger
                 | U::Pirate
         ),
-        T::Aquarion => matches!(unit, U::Rider | U::Knight | U::Giant),
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): polytopia-sim's `unit_overrides` (the Mermaid units,
+        // the Jelly for the Bomber, the Shark for the Rammer, the Siren for the Mind Bender, the Aquapult for the
+        // Catapult, the Amphibian for the Rider and the Crab for the Giant). Before, only the Rider, Knight and Giant.
+        T::Aquarion => matches!(
+            unit,
+            U::Warrior
+                | U::Archer
+                | U::Swordsman
+                | U::Defender
+                | U::Cloak
+                | U::Dagger
+                | U::Bomber
+                | U::Rammership
+                | U::Catapult
+                | U::MindBender
+                | U::Rider
+                | U::Knight
+                | U::Giant
+        ),
         // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): polytopia-sim's `unit_overrides`, the Ice Archer for
         // the Archer and the Gaami for the Giant. Polaris trains Mind Benders and Catapults (before, it could not).
         T::Polaris => matches!(unit, U::Giant | U::Archer),

@@ -10,7 +10,7 @@ noncomputable section
 private def expected (tribe : TribeType) : UnitType :=
   match tribe with
   | .AiMo => .MindBender
-  | .Aquarion => .Amphibian
+  | .Aquarion => .MermaidWarrior
   | .Cymanti => .Shaman
   | .Hoodrick => .Archer
   | .Oumaji => .Rider
