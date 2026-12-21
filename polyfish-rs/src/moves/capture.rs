@@ -63,8 +63,14 @@ impl Move for CaptureMove {
 
         let mut undos = Vec::new();
 
-        // End unit turn
-        undos.push(end_unit_turn(state, unit_owner, capturer_idx));
+        // End unit turn. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti; polytopia-sim's `make_exhausted`): the
+        // capturer's tail is spent with it and it loses Boosted. Before, only the capturer was spent.
+        let mut chain = Some(capturer_idx);
+        while let Some(i) = chain {
+            undos.push(end_unit_turn(state, unit_owner, i));
+            chain = state.tribes[&unit_owner].units.get(i).and_then(|u| u.child_unit_idx);
+        }
+        undos.push(crate::actions::try_remove_effect(state, unit_owner, capturer_idx, crate::types::UnitEffect::Boosted));
 
         // Check structure type
         let struct_type = state
@@ -141,7 +147,10 @@ impl Move for CaptureMove {
                         if let Some(tribe) = state.tribes.get(&unit_owner) {
                             if !crate::settings::technology::has_technology(
                                 &tribe.tech_vanilla,
-                                crate::types::TechnologyType::Navigation,
+                                crate::settings::resources::harvest_tech(
+                                    crate::types::ResourceType::Starfish,
+                                    tribe.tribe_type,
+                                ),
                             ) {
                                 return Err("Cannot gather starfish without Navigation technology"
                                     .to_string());

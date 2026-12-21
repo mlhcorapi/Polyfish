@@ -123,8 +123,12 @@ impl Move for RewardMove {
                                 state._messages.push(format!("🏠 Border growth! 🗺️"));
                             }
                             city.border_size += 1;
+                            let radius = city.border_size;
                             let adj = get_adjacent_indices(state, target, 2);
                             undos.push(claim_territory(state, &adj, target, false));
+                            // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris; polytopia-sim's border growth):
+                            // the city's tiles are brought into line with its owner, as after a capture.
+                            undos.push(crate::actions::freeze::capture_climate(state, p_id, target));
                             undos.push(discover_tiles(state, p_id, None, Some(adj)));
                             // Rules v123 (Polytopia-Bot plan 11, row E5): the new border can cut the other players'
                             // connections; the grower's own follow from its exploration (`Game::play_generated`).
@@ -140,6 +144,8 @@ impl Move for RewardMove {
                                     state, q,
                                 ));
                             }
+                            // A Polaris city freezes the square of its new border, its own tiles only, no units.
+                            undos.push(crate::actions::freeze::border_growth_freeze(state, p_id, target, radius));
                             undos.push(Box::new(move |s: &mut GameState| {
                                 if let Some(t) = s.tribes.get_mut(&p_id) {
                                     if let Some(c) = t.cities.get_mut(c_idx) {

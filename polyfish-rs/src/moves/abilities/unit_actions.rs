@@ -3,7 +3,7 @@ use crate::moves::Move;
 use crate::moves::{DisbandMove, PromoteMove, RecoverMove};
 use crate::settings::technology;
 use crate::states::{GameState, TribeState, UnitState};
-use crate::types::{SkillType, StructureType, TechnologyType, TerrainType, UnitEffect};
+use crate::types::{SkillType, StructureType, TechnologyType, UnitEffect};
 
 use super::break_ice::generate_break_ice_moves_for_unit;
 use super::*;
@@ -41,6 +41,10 @@ pub fn generate_unit_action_moves_for_unit(
     if super::clear_effect::can_clear_algae(state, unit) {
         moves.push(Box::new(ClearEffectMove::new(idx)));
     }
+
+    // Break Ice. Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): a unit that has moved may break ice when it
+    // has Dash (polytopia-sim's `can_break_ice`), so it is offered before the moved-or-attacked cut below.
+    generate_break_ice_moves_for_unit(state, unit, moves);
 
     if unit.moved || unit.attacked {
         return;
@@ -80,27 +84,13 @@ pub fn generate_unit_action_moves_for_unit(
         if !crate::actions::units::boost_options(state, pov_id, idx).is_empty() {
             moves.push(Box::new(BoostMove::new(idx)));
         }
-    } else if functions::has_skill(unit, SkillType::FreezeArea) {
-        // Worth using if there is an unfrozen enemy OR unfrozen water to freeze.
-        let stuff_around = get_adjacent_indices(state, idx, 1).iter().any(|&adj| {
-            if let Some(enemy) = functions::get_enemy_at(state, adj, pov_id) {
-                if !has_effect(enemy, UnitEffect::Frozen) {
-                    return true;
-                }
-            }
-            state
-                .tiles
-                .get(&adj)
-                .map(|t| matches!(t.terrain_type, TerrainType::Water | TerrainType::Ocean))
-                .unwrap_or(false)
-        });
-        if stuff_around {
-            moves.push(Box::new(FreezeAreaMove::new(idx)));
-        }
+    } else if crate::actions::freeze::can_freeze_area(state, unit) {
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): polytopia-sim's `can_freeze_area`: not moved, not
+        // attacked, and a tile next to the unit can be frozen. Before, only unfrozen water or an unfrozen enemy counted,
+        // and a unit that had moved could freeze.
+        moves.push(Box::new(FreezeAreaMove::new(idx)));
     }
 
-    // Break Ice
-    generate_break_ice_moves_for_unit(state, unit, moves);
 }
 
 pub fn generate_economic_ability_moves(state: &GameState, moves: &mut Vec<Box<dyn Move>>) {

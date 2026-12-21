@@ -396,7 +396,9 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
             ..Default::default()
         },
 
-        // Polaris
+        // Polaris. Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): polytopia-sim's rules data v28. A skater's
+        // movement is its own (Mooni 2, Battle Sled 3, Ice Fortress 2; before, 1, 2 and 1 with one more when starting
+        // on ice), and the Mooni is not Static.
         U::Gaami => UnitSetting {
             cost: 10,
             is_super: true,
@@ -425,7 +427,7 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
             cost: 15,
             is_super: false,
             attack: 4.0,
-            movement: 1,
+            movement: 2,
             defense: 3.0,
             range: 2,
             health: 20.0,
@@ -437,11 +439,11 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
             cost: 5,
             is_super: false,
             attack: 0.0,
-            movement: 1,
+            movement: 2,
             defense: 1.0,
             range: 1,
             health: 10.0,
-            skills: skills![S::Skate, S::AutoFreeze, S::Stiff, S::Static],
+            skills: skills![S::Skate, S::AutoFreeze, S::Stiff],
             tribe_type: TribeType::Polaris,
             ..Default::default()
         },
@@ -449,7 +451,7 @@ fn build_unit_setting(unit_type: UnitType) -> UnitSetting {
             cost: 5,
             is_super: false,
             attack: 3.0,
-            movement: 2,
+            movement: 3,
             defense: 2.0,
             range: 1,
             health: 15.0,

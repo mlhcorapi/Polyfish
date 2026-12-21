@@ -465,3 +465,21 @@ fn a_living_island_leaves_an_algae_trail() {
         }
     }
 }
+
+/// A capture spends the capturer's tail with it (polytopia-sim's `make_exhausted`). A Centipede on a village captures
+/// it; its Segment is marked moved and attacked. Before, only the head was spent.
+#[test]
+fn a_capture_spends_the_capturers_tail() {
+    let mut state = board();
+    let _ = create_structure(&mut state, idx(2, 3), StructureType::Village, 0);
+    centipede(&mut state, idx(2, 3), idx(1, 3));
+    let capture = game(state.clone())
+        .legal_actions()
+        .into_iter()
+        .find(|a| matches!(a, Action::Capture { source, .. } if *source == idx(2, 3)))
+        .expect("the capture is offered");
+    let mut g = game(state);
+    let _undo = g.play(&capture).expect("the capture");
+    let segment = unit_at(&g.state, idx(1, 3)).expect("the segment");
+    assert_eq!((segment.moved, segment.attacked), (true, true));
+}

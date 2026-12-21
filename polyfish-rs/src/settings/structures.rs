@@ -40,26 +40,24 @@ macro_rules! adjacent {
 /// Single source of truth for structures that have a `StructureSetting` but no working
 /// in-game effect. Movegen skips them and `BuildMove::execute` rejects them with this
 /// reason, so an unimplemented structure can never be silently paid for.
-/// Everything else Polaris-related (units, techs, Ice terrain, IceBank/IceTemple income)
-/// IS implemented; see the notes at `actions/connection.rs` and `actions/mod.rs`.
+///
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): none is left. The Outpost was the last; its routes over ice
+/// (range 5) are in `actions::connection`, so it is built as polytopia-sim builds it (5 stars, on ice, one population).
 pub fn unimplemented_reason(struct_type: StructureType) -> Option<&'static str> {
-    match struct_type {
-        StructureType::Outpost => Some(
-            "Polaris Outpost is unimplemented: nothing consumes it. A real implementation \
-             needs the 5x5 ice connection network in actions/connection.rs plus the \
-             per-outpost ice spread; building one today would only burn 5 stars.",
-        ),
-        _ => None,
-    }
+    let _ = struct_type;
+    None
 }
 
 /// Get structure settings by type
 /// The building a tribe has in place of `structure`, or `None` when the tribe has no such building. Rules v123
 /// (Polytopia-Bot plan 11 amendment 3): polytopia-sim's `improvement_overrides` (rules data v28); Cymanti builds Fungi
-/// for the Farm, Clathrus for the Market, Algae for the Port and Mycelium for the Road, and has no Bridge.
+/// for the Farm, Clathrus for the Market, Algae for the Port and Mycelium for the Road, and has no Bridge. Polaris builds
+/// the Ice Bank for the Market and has no Port (no technology of its tree unlocks one, so it never embarks).
 pub fn tribe_structure(structure: StructureType, tribe: TribeType) -> Option<StructureType> {
     use StructureType as S;
     match (tribe, structure) {
+        (TribeType::Polaris, S::Market) => Some(S::IceBank),
+        (TribeType::Polaris, S::Port) => None,
         (TribeType::Cymanti, S::Farm) => Some(S::Fungi),
         (TribeType::Cymanti, S::Market) => Some(S::Clathrus),
         (TribeType::Cymanti, S::Port) => Some(S::Algae),
@@ -240,7 +238,6 @@ fn build_structure_setting(struct_type: StructureType) -> StructureSetting {
             ..Default::default()
         },
 
-        // Effect unimplemented — see `unimplemented_reason`.
         StructureType::Outpost => StructureSetting {
             cost: Some(5),
             reward_pop: 1,

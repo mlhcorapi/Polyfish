@@ -219,3 +219,27 @@ fn enchant_animal_uses_up_the_game() {
         assert!(g.state.tiles[&unseen].explorers.contains(&1), "the Polytaur explores");
     }
 }
+
+/// A Sanctuary's level moves by the check round the tile that changed, not by a build elsewhere on the map
+/// (polytopia-sim's surrounding-area check). A Sanctuary at (0, 0) stands at level 0 though the game at (1, 0) would
+/// give it 1. A Lumber Hut built at (2, 2), two tiles away, leaves it at 0; one built at (0, 1), beside it, levels it.
+#[test]
+fn a_sanctuary_is_levelled_only_by_changes_beside_it() {
+    for (at, levelled) in [(idx(2, 2), false), (idx(0, 1), true)] {
+        let mut state = board();
+        state.tribes.get_mut(&1).unwrap().tech_vanilla.push(tech(TechnologyType::Forestry));
+        let sanctuary = idx(0, 0);
+        let _ = create_structure(&mut state, sanctuary, StructureType::Sanctuary, 0);
+        state.resources.insert(idx(1, 0), Some(ResourceState { resource_type: ResourceType::Game }));
+        state.tiles.get_mut(&at).unwrap().terrain_type = TerrainType::Forest;
+        let build = Action::Build {
+            target: at,
+            structure: StructureType::LumberHut,
+        };
+        let mut g = game(state);
+        assert!(g.legal_actions().contains(&build), "{build:?} is offered");
+        let _undo = g.play(&build).expect("the build");
+        let level = g.state.structures[&sanctuary].as_ref().expect("the Sanctuary").level;
+        assert_eq!(level, i32::from(levelled), "build at {at}");
+    }
+}

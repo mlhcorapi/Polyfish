@@ -274,37 +274,50 @@ fn make_technology_setting(tech_type: TechnologyType) -> TechnologySetting {
             ..Default::default()
         },
 
-        // Polaris replacements
+        // Polaris replacements. Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): the game's tree (polytopia-sim's
+        // rules data v28, `tech_overrides`). Frostwork replaces Fishing and leads to Sledding (in Aquaculture's place,
+        // which no other tribe has; here Ramming's slot, tier 2) and Ice Fishing (in Sailing's place). Sledding leads to
+        // Polar Warfare (Navigation's place), Ice Fishing to Polarism (Aquatism's place), so their parents are named.
+        // Polaris has no Port, Ramming, Sailing, Navigation or Aquatism. Before, Frostwork led straight to Polarism,
+        // Sledding and Ice Fishing came after Fishing (which Polaris never has), and Polar Warfare after Sailing.
         Frostwork => TechnologySetting {
             replaces_tech: Some(Fishing),
             tribe_type: Some(TribeType::Polaris),
-            next: vec![Polarism],
+            next: vec![Sledding, IceFishing],
             unlocks_unit: Some(UnitType::Mooni),
             unlocks_special_structures: vec![StructureType::Outpost],
             ..Default::default()
         },
         Sledding => TechnologySetting {
-            replaces_tech: Some(Sailing),
+            replaces_tech: Some(Ramming),
             tribe_type: Some(TribeType::Polaris),
+            requires: Some(Frostwork),
             next: vec![PolarWarfare],
             unlocks_unit: Some(UnitType::BattleSled),
             ..Default::default()
         },
+        // Ice Fishing unlocks the Fishing harvest (`settings::resources::harvest_tech`).
         IceFishing => TechnologySetting {
-            replaces_tech: Some(Ramming),
+            replaces_tech: Some(Sailing),
             tribe_type: Some(TribeType::Polaris),
+            requires: Some(Frostwork),
             next: vec![Polarism],
             ..Default::default()
         },
+        // Polar Warfare unlocks Starfishing for Polaris, as Navigation does for other tribes.
         PolarWarfare => TechnologySetting {
             replaces_tech: Some(Navigation),
             tribe_type: Some(TribeType::Polaris),
+            requires: Some(Sledding),
             unlocks_unit: Some(UnitType::IceFortress),
             ..Default::default()
         },
+        // Polarism gives Glide (a step onto ice costs 0.9 for a unit that does not skate, `moves::path_step_cost`) and,
+        // unlike Aquatism, no defence bonus on water.
         Polarism => TechnologySetting {
             replaces_tech: Some(Aquatism),
             tribe_type: Some(TribeType::Polaris),
+            requires: Some(IceFishing),
             unlocks_structure: Some(StructureType::IceTemple),
             ..Default::default()
         },
@@ -543,7 +556,9 @@ pub fn is_unit_replaced_for_tribe(unit: UnitType, tribe: TribeType) -> bool {
                 | U::Pirate
         ),
         T::Aquarion => matches!(unit, U::Rider | U::Knight | U::Giant),
-        T::Polaris => matches!(unit, U::MindBender | U::Giant | U::Archer | U::Catapult),
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): polytopia-sim's `unit_overrides`, the Ice Archer for
+        // the Archer and the Gaami for the Giant. Polaris trains Mind Benders and Catapults (before, it could not).
+        T::Polaris => matches!(unit, U::Giant | U::Archer),
         T::Nature => matches!(unit, U::Giant), // Elyrion
         _ => false,
     }
