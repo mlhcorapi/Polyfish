@@ -133,13 +133,14 @@ fn steps_from(state: &GameState, from: i32) -> Vec<i32> {
         .collect()
 }
 
-fn offers(state: &GameState, from: i32) -> (bool, bool) {
+fn offers(state: &GameState, from: i32) -> (bool, bool, bool) {
     let actions = game(state.clone()).legal_actions();
     let attack = actions.iter().any(|a| matches!(a, Action::Attack { source, .. } if *source == from));
     let disband = actions.iter().any(|a| {
         matches!(a, Action::Ability { source: Some(s), ability: AbilityType::Disband, .. } if *s == from)
     });
-    (attack, disband)
+    let capture = actions.iter().any(|a| matches!(a, Action::Capture { source, .. } if *source == from));
+    (attack, disband, capture)
 }
 
 fn attack(state: GameState, source: i32, target: i32) -> Game {
@@ -150,21 +151,22 @@ fn attack(state: GameState, source: i32, target: i32) -> Game {
     g
 }
 
-/// A tail segment (a unit with a leader) neither attacks nor disbands (polytopia-sim's `attack_options` and disband
-/// need a unit with no leader). A Segment behind a Centipede, beside an enemy Warrior, is offered neither; a Segment
-/// with no leader is offered both.
+/// A tail segment (a unit with a leader) neither attacks, disbands nor captures (polytopia-sim's `attack_options`,
+/// disband and `can_capture` need a unit with no leader). A Segment behind a Centipede, on a village and beside an
+/// enemy Warrior, is offered none of them; a Segment with no leader is offered all three.
 #[test]
-fn a_tail_segment_neither_attacks_nor_disbands() {
+fn a_tail_segment_neither_attacks_disbands_nor_captures() {
     for linked in [true, false] {
         let mut state = board();
         state.tribes.get_mut(&1).unwrap().tech_vanilla.push(tech(TechnologyType::FreeSpirit));
+        let _ = create_structure(&mut state, idx(2, 3), StructureType::Village, 0);
         if linked {
             centipede(&mut state, idx(3, 3), idx(2, 3));
         } else {
             unit(&mut state, 1, idx(2, 3), UnitType::Segment);
         }
         unit(&mut state, 2, idx(2, 4), UnitType::Warrior);
-        assert_eq!(offers(&state, idx(2, 3)), (!linked, !linked), "linked {linked}");
+        assert_eq!(offers(&state, idx(2, 3)), (!linked, !linked, !linked), "linked {linked}");
     }
 }
 
@@ -414,5 +416,25 @@ fn creep_units_stop_in_a_zone_of_control() {
         let steps = steps_from(&state, idx(1, 3));
         assert!(steps.contains(&idx(2, 4)), "{steps:?}");
         assert_eq!(steps.contains(&idx(3, 5)), !enemy, "enemy {enemy}: {steps:?}");
+    }
+}
+
+/// A Poison attacker poisons only a target that survives the hit, so a unit it kills unpoisoned leaves no spores
+/// (polytopia-sim's `perform_attack` poisons after the survival check). A Phychi kills a Warrior on 1 health and the
+/// tile stays bare; a Warrior on full health survives and is poisoned.
+#[test]
+fn a_poison_attacker_poisons_survivors_only() {
+    for health in [1.0, 10.0] {
+        let mut state = board();
+        unit(&mut state, 1, idx(3, 3), UnitType::Phychi);
+        unit(&mut state, 2, idx(4, 3), UnitType::Warrior).health = health;
+        let g = attack(state, idx(3, 3), idx(4, 3));
+        let target = g.state.tribes[&2].units.iter().find(|u| u.unit_type == UnitType::Warrior);
+        if health > 1.0 {
+            assert!(target.expect("the survivor").effects.contains(&UnitEffect::Poison));
+        } else {
+            assert!(target.is_none(), "killed");
+            assert!(g.state.resources.get(&idx(4, 3)).and_then(|r| r.as_ref()).is_none(), "no spores");
+        }
     }
 }

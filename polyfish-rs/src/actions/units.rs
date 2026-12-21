@@ -396,8 +396,9 @@ fn stomp_area(
                 }
             }
 
-            // Apply Poison
-            if poison {
+            // Apply Poison. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): a survivor only (polytopia-sim's
+            // `area_damage` hits through `perform_attack`).
+            if poison && !unit_died {
                 undos.push(crate::actions::try_add_effect(
                     state,
                     adj_owner,
@@ -1263,8 +1264,14 @@ pub fn attack_unit(
         undos.push(crate::actions::try_remove_effect(state, defender_owner, defender_idx, effect));
     }
 
-    // Apply Poison to primary target
-    if atk_skills.contains(&SkillType::Poison) {
+    // Apply Poison to primary target. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): only a target that
+    // survives the hit (polytopia-sim's `perform_attack`), so a unit killed unpoisoned leaves no spores.
+    let defender_survives = state
+        .tribes
+        .get(&defender_owner)
+        .and_then(|t| t.units.get(defender_idx))
+        .is_some_and(|u| u.health > 0.0);
+    if atk_skills.contains(&SkillType::Poison) && defender_survives {
         undos.push(crate::actions::try_add_effect(
             state,
             defender_owner,
@@ -1369,8 +1376,9 @@ pub fn attack_unit(
                         }
                     }
 
-                    // Apply Poison (if attacker has it)
-                    if atk_skills.contains(&SkillType::Poison) {
+                    // Apply Poison (if attacker has it). Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): a
+                    // survivor only (polytopia-sim's `perform_attack`).
+                    if atk_skills.contains(&SkillType::Poison) && !unit_died {
                         undos.push(crate::actions::try_add_effect(
                             state,
                             adj_owner,

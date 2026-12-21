@@ -325,7 +325,9 @@ fn generate_unit_moves(state: &GameState, occupied: &OccupiedTiles, moves: &mut 
 /// Generate capture moves
 fn generate_capture_moves(state: &GameState, unit: &UnitState, moves: &mut Vec<Box<dyn Move>>) {
     let idx = unit.coords.idx;
-    if let Some(structure) = get_structure_at(state, idx) {
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): a tail segment (a unit with a leader) captures no city
+    // or village and examines no ruin (polytopia-sim's `can_capture` and `can_examine_ruins`).
+    if let Some(structure) = get_structure_at(state, idx).filter(|_| unit.parent_unit_idx.is_none()) {
         match structure.structure_type {
             StructureType::Village => {
                 let tile = state.tiles.get(&idx);
