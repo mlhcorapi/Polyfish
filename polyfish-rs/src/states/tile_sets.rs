@@ -1,4 +1,4 @@
-// Modified in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 13, S11): `PlayerIdSet::inline_mask`.
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 13, S11): `PlayerIdSet::mask_and_overflow`.
 use std::collections::BTreeSet;
 
 use serde::ser::SerializeSeq;

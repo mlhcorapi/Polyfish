@@ -5,8 +5,9 @@
 //! pairs changed across an action (`Game::explored_count` before and after). Counting walks every tile and counts the
 //! bits of its explorer set, twice per action. Here the "before" keeps each tile's explorer mask instead; "after"
 //! first compares the masks, and only when one differs counts both sides as before. Equal masks give equal counts,
-//! so the answer is the count comparison's in every case. A board not stored row-major, or a tile whose set holds an
-//! id past the mask, takes the count itself.
+//! so the answer is the count comparison's in every case. A tile whose set holds an id past the mask takes the count
+//! itself. The masks are read through `BoardTiles::values`, so `states/board_tiles.rs`, whose text the fork's
+//! verification binds, is unchanged.
 
 use super::Game;
 use crate::states::GameState;
@@ -19,11 +20,20 @@ pub(crate) enum ExploredBefore {
 
 impl ExploredBefore {
     pub(crate) fn take(state: &GameState) -> Self {
-        let mut masks = Vec::new();
-        if state.tiles.explorer_masks(&mut masks) {
-            ExploredBefore::Masks(masks)
-        } else {
+        let mut overflow = false;
+        let masks: Vec<u64> = state
+            .tiles
+            .values()
+            .map(|tile| {
+                let (mask, over) = tile.explorers.mask_and_overflow();
+                overflow |= over;
+                mask
+            })
+            .collect();
+        if overflow {
             ExploredBefore::Count(Game::explored_count(state))
+        } else {
+            ExploredBefore::Masks(masks)
         }
     }
 
@@ -31,13 +41,29 @@ impl ExploredBefore {
     pub(crate) fn changed(&self, state: &GameState) -> bool {
         match self {
             ExploredBefore::Masks(masks) => {
-                !state.tiles.explorer_masks_equal(masks)
+                !masks_equal(state, masks)
                     && Game::explored_count(state)
                         != masks.iter().map(|m| m.count_ones() as usize).sum::<usize>()
             }
             ExploredBefore::Count(count) => Game::explored_count(state) != *count,
         }
     }
+}
+
+/// Whether the board holds exactly these explorer masks, tile for tile in the board's order, with no set past its
+/// mask. Equal masks with no overflow give equal counts, whatever the order.
+fn masks_equal(state: &GameState, masks: &[u64]) -> bool {
+    if state.tiles.len() != masks.len() {
+        return false;
+    }
+    let mut differ = 0u64;
+    let mut overflow = false;
+    for (tile, &mask) in state.tiles.values().zip(masks) {
+        let (now, over) = tile.explorers.mask_and_overflow();
+        differ |= now ^ mask;
+        overflow |= over;
+    }
+    differ == 0 && !overflow
 }
 
 #[cfg(test)]

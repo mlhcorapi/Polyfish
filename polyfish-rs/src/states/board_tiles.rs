@@ -1,5 +1,3 @@
-// Modified in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 13, S11): `explorer_masks` and
-// `explorer_masks_equal`, read by `game/explored.rs`.
 use std::ops::{Index, IndexMut};
 
 use indexmap::{map, IndexMap};
@@ -108,42 +106,6 @@ impl BoardTiles {
         &mut self,
     ) -> impl DoubleEndedIterator<Item = &mut TileState> + ExactSizeIterator {
         self.iter_mut().map(|(_, tile)| tile)
-    }
-
-    /// Added in the mlhcorapi/Polyfish fork (Polytopia-Bot plan 13, S11): every tile's explorers as its inline mask,
-    /// in board order, into `out`; `false` (and `out` unspecified) when the board is not stored row-major or a tile's
-    /// set holds an id past the mask.
-    pub(crate) fn explorer_masks(&self, out: &mut Vec<u64>) -> bool {
-        let Storage::Indexed(tiles) = &self.0 else {
-            return false;
-        };
-        let mut overflow = false;
-        out.clear();
-        out.extend(tiles.iter().map(|(_, tile)| {
-            let (mask, over) = tile.explorers.mask_and_overflow();
-            overflow |= over;
-            mask
-        }));
-        !overflow
-    }
-
-    /// Added in the mlhcorapi/Polyfish fork (Polytopia-Bot plan 13, S11): whether the board holds exactly these
-    /// explorer masks ([`Self::explorer_masks`]), tile for tile, with no set past its mask.
-    pub(crate) fn explorer_masks_equal(&self, masks: &[u64]) -> bool {
-        let Storage::Indexed(tiles) = &self.0 else {
-            return false;
-        };
-        if tiles.len() != masks.len() {
-            return false;
-        }
-        let mut differ = 0u64;
-        let mut overflow = false;
-        for ((_, tile), &mask) in tiles.iter().zip(masks) {
-            let (now, over) = tile.explorers.mask_and_overflow();
-            differ |= now ^ mask;
-            overflow |= over;
-        }
-        differ == 0 && !overflow
     }
 }
 
