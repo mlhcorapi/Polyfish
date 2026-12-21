@@ -1,4 +1,5 @@
-// Modified in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 13, S3): `terrain_allows` reads a `TerrainSet`.
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 13, S3): `terrain_allows` reads a `TerrainSet`;
+// the adjacency checks walk the neighbours without collecting them.
 //! Build move
 //!
 //! Build a structure on a tile.
@@ -298,8 +299,9 @@ pub(super) fn generate_build_moves_with_occupancy(
                     }
 
                     if !settings.adjacent_types.is_empty() {
-                        let adj = crate::functions::get_adjacent_indices(state, idx, 1);
-                        let has_required_adj = adj.iter().any(|&n_idx| {
+                        // Polytopia-Bot plan 13, S3: the neighbours as an iterator, not a collected vector (same order).
+                        let mut adj = crate::functions::adjacent_indices(state.settings.size, idx, 1);
+                        let has_required_adj = adj.any(|n_idx| {
                             if let Some(s) = crate::functions::get_structure_at(state, n_idx)
                                 && state.tiles.get(&n_idx).unwrap().owner == pov_id
                             {
@@ -324,8 +326,8 @@ pub(super) fn generate_build_moves_with_occupancy(
                     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): a Sanctuary needs a forest beside it, any
                     // tile's (the game's `adjacency_requirements`, polytopia-sim's `can_build_on`).
                     if struct_type == StructureType::Sanctuary
-                        && !crate::functions::get_adjacent_indices(state, idx, 1).iter().any(|n_idx| {
-                            state.tiles.get(n_idx).is_some_and(|t| t.terrain_type == TerrainType::Forest)
+                        && !crate::functions::adjacent_indices(state.settings.size, idx, 1).any(|n_idx| {
+                            state.tiles.get(&n_idx).is_some_and(|t| t.terrain_type == TerrainType::Forest)
                         })
                     {
                         continue;
