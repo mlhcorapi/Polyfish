@@ -586,9 +586,8 @@ pub fn process_start_turn_effects(state: &mut GameState, player_id: PlayerId) ->
 
     // 2. Fungi growth: after the income, in `fungi_growth`.
 
-    // No Polaris start-of-turn hook: its ice spread is driven by unit movement
-    // (SkillType::AutoFreeze in units::step_unit) and its income by IceBank.
-    // The one missing piece is the Outpost network (settings::structures::unimplemented_reason).
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): the ice banks' levels and the climate are brought up to
+    // date after this, in `game.rs` (`freeze::start_ice_bank_levels`, `freeze::restore_climate_at_turn_start`).
 
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): the Sanctuary's Attract runs after the income, in
     // `sanctuary_attract`.
