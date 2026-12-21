@@ -28,13 +28,8 @@ pub fn can_clear_algae(state: &GameState, unit: &UnitState) -> bool {
     let can_move = !unit.moved && !frozen;
     let can_attack = !unit.attacked && !frozen && (!unit.moved || has_skill(unit, SkillType::Dash));
     (can_move || can_attack)
-        && (has_skill(unit, SkillType::Float)
-            || has_skill(unit, SkillType::Amphibious)
-            || has_skill(unit, SkillType::Fly))
-        && state
-            .tiles
-            .get(&unit.coords.idx)
-            .is_some_and(|t| t.is_algae())
+        && (has_skill(unit, SkillType::Float) || has_skill(unit, SkillType::Amphibious) || has_skill(unit, SkillType::Fly))
+        && state.tiles.get(&unit.coords.idx).is_some_and(|t| t.is_algae())
 }
 
 impl Move for ClearEffectMove {
@@ -73,20 +68,10 @@ impl Move for ClearEffectMove {
         let mut chain = Some(unit_idx);
         while let Some(i) = chain {
             undos.push(crate::actions::end_unit_turn(state, owner, i));
-            chain = state.tribes[&owner]
-                .units
-                .get(i)
-                .and_then(|u| u.child_unit_idx);
+            chain = state.tribes[&owner].units.get(i).and_then(|u| u.child_unit_idx);
         }
-        undos.push(crate::actions::try_remove_effect(
-            state,
-            owner,
-            unit_idx,
-            UnitEffect::Boosted,
-        ));
-        undos.push(crate::actions::connection::update_capital_connections(
-            state, owner,
-        ));
+        undos.push(crate::actions::try_remove_effect(state, owner, unit_idx, UnitEffect::Boosted));
+        undos.push(crate::actions::connection::update_capital_connections(state, owner));
         Ok(MoveResult {
             undo: crate::actions::chain_undos(undos),
             rewards: None,

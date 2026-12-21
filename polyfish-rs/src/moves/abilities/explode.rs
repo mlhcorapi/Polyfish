@@ -1,9 +1,9 @@
 //! Modified for Polytopia-Bot (plan 11 amendment 3, Cymanti): the explosion follows polytopia-sim's `do_explode`.
 
-use crate::PlayerId;
 use crate::actions::{UndoCallback, chain_undos};
 use crate::moves::{Move, MoveResult};
 use crate::states::GameState;
+use crate::PlayerId;
 use crate::types::{AbilityType, MoveType, UnitEffect};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -89,9 +89,7 @@ fn explode_one(
     tile_idx: i32,
     undos: &mut Vec<UndoCallback>,
 ) -> Option<i32> {
-    use crate::functions::{
-        get_defense_bonus, get_unit_attack, get_unit_defense, get_unit_max_health,
-    };
+    use crate::functions::{get_defense_bonus, get_unit_attack, get_unit_defense, get_unit_max_health};
 
     let tribe = state.tribes.get(&owner)?;
     let u_idx = tribe.units.iter().position(|u| u.coords.idx == tile_idx)?;
@@ -162,23 +160,14 @@ fn explode_one(
             undos.push(crate::memory::note_attacked(state, victim_owner, n));
         }
         for effect in [UnitEffect::Boosted, UnitEffect::Swift, UnitEffect::Bubble] {
-            undos.push(crate::actions::try_remove_effect(
-                state,
-                victim_owner,
-                vi,
-                effect,
-            ));
+            undos.push(crate::actions::try_remove_effect(state, victim_owner, vi, effect));
         }
         let health = state.tribes[&victim_owner].units[vi].health;
         if damage < health {
             let tribe = state.tribes.get_mut(&victim_owner).unwrap();
             tribe.units[vi].health = health - damage;
             undos.push(Box::new(move |s: &mut GameState| {
-                if let Some(u) = s
-                    .tribes
-                    .get_mut(&victim_owner)
-                    .and_then(|t| t.units.get_mut(vi))
-                {
+                if let Some(u) = s.tribes.get_mut(&victim_owner).and_then(|t| t.units.get_mut(vi)) {
                     u.health = health;
                 }
             }));
@@ -203,20 +192,12 @@ fn set_child(
     unit_idx: usize,
     child: Option<usize>,
 ) -> UndoCallback {
-    let Some(u) = state
-        .tribes
-        .get_mut(&owner)
-        .and_then(|t| t.units.get_mut(unit_idx))
-    else {
+    let Some(u) = state.tribes.get_mut(&owner).and_then(|t| t.units.get_mut(unit_idx)) else {
         return Box::new(|_| {});
     };
     let old = std::mem::replace(&mut u.child_unit_idx, child);
     Box::new(move |s: &mut GameState| {
-        if let Some(u) = s
-            .tribes
-            .get_mut(&owner)
-            .and_then(|t| t.units.get_mut(unit_idx))
-        {
+        if let Some(u) = s.tribes.get_mut(&owner).and_then(|t| t.units.get_mut(unit_idx)) {
             u.child_unit_idx = old;
         }
     })

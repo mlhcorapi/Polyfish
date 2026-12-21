@@ -35,8 +35,7 @@ pub fn landed_type(unit: &UnitState) -> Option<UnitType> {
 /// A boat with a unit on board on a Bridge or a wetland tile. Like T3, no moved, attacked or health check: the game
 /// lists the command for every unit of the mover's.
 pub fn can_disembark(state: &GameState, unit: &UnitState) -> bool {
-    if !crate::settings::has_skill(unit.unit_type, SkillType::Carry) || landed_type(unit).is_none()
-    {
+    if !crate::settings::has_skill(unit.unit_type, SkillType::Carry) || landed_type(unit).is_none() {
         return false;
     }
     let idx = unit.coords.idx;

@@ -162,18 +162,8 @@ pub fn remove_unit_counted(
     // the shifted indices left a link to the removed unit cleared).
     let mut links: Option<Vec<(Option<usize>, Option<usize>)>> = None;
     if let Some(tribe) = state.tribes.get_mut(&unit_owner) {
-        if tribe
-            .units
-            .iter()
-            .any(|u| u.parent_unit_idx.is_some() || u.child_unit_idx.is_some())
-        {
-            links = Some(
-                tribe
-                    .units
-                    .iter()
-                    .map(|u| (u.parent_unit_idx, u.child_unit_idx))
-                    .collect(),
-            );
+        if tribe.units.iter().any(|u| u.parent_unit_idx.is_some() || u.child_unit_idx.is_some()) {
+            links = Some(tribe.units.iter().map(|u| (u.parent_unit_idx, u.child_unit_idx)).collect());
         }
         if unit_idx < tribe.units.len() {
             tribe.units.remove(unit_idx);
@@ -225,8 +215,7 @@ pub fn remove_unit_counted(
 
             if let Some(killer_unit) = adj_k_idx.and_then(|i| killer_tribe.units.get_mut(i)) {
                 let skills = &get_unit_setting(killer_unit.unit_type).skills;
-                killer_xp =
-                    !skills.contains(&SkillType::Carry) && !skills.contains(&SkillType::Static);
+                killer_xp = !skills.contains(&SkillType::Carry) && !skills.contains(&SkillType::Static);
                 if killer_xp {
                     killer_unit.kills += 1;
                 }
@@ -249,9 +238,7 @@ pub fn remove_unit_counted(
                     }
                 });
 
-                if killer_xp
-                    && let Some(killer_unit) = adj_k_idx.and_then(|i| killer_tribe.units.get_mut(i))
-                {
+                if killer_xp && let Some(killer_unit) = adj_k_idx.and_then(|i| killer_tribe.units.get_mut(i)) {
                     killer_unit.kills -= 1;
                 }
             }
@@ -792,11 +779,7 @@ pub fn step_unit_as(
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, row K7): a push that embarks or disembarks the unit uses it up,
     // as polytopia-sim's `embark` and `disembark` do; the undo of this step restores both flags.
     if pushed && state.settings.version >= 123 && (embarked || disembark.is_some()) {
-        if let Some(unit) = state
-            .tribes
-            .get_mut(&unit_owner)
-            .and_then(|t| t.units.get_mut(unit_idx))
-        {
+        if let Some(unit) = state.tribes.get_mut(&unit_owner).and_then(|t| t.units.get_mut(unit_idx)) {
             unit.moved = true;
             unit.attacked = true;
         }
@@ -888,11 +871,7 @@ pub fn step_unit_as(
     // spends its attack, so a Cloak cannot infiltrate on the turn it hides (polytopia-sim's hide action; T3 sets the
     // same flag). The undo below restores the flag.
     if should_remove_invis {
-        if let Some(unit) = state
-            .tribes
-            .get_mut(&unit_owner)
-            .and_then(|t| t.units.get_mut(unit_idx))
-        {
+        if let Some(unit) = state.tribes.get_mut(&unit_owner).and_then(|t| t.units.get_mut(unit_idx)) {
             unit.attacked = true;
         }
     }
@@ -941,10 +920,7 @@ pub fn step_unit_as(
             .and_then(|t| t.units.get(unit_idx))
             .and_then(|u| u.child_unit_idx)
     } {
-        let child_tile = state.tribes[&unit_owner]
-            .units
-            .get(child_idx)
-            .map(|u| u.coords.idx);
+        let child_tile = state.tribes[&unit_owner].units.get(child_idx).map(|u| u.coords.idx);
         let adjacent = child_tile.is_some_and(|c| {
             crate::functions::get_chebyshev_distance(c, to_tile_idx, state.settings.size) < 2
         });
@@ -1284,12 +1260,7 @@ pub fn attack_unit(
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): the victim of an attack also loses Swift and Bubble
     // (polytopia-sim's `perform_attack`).
     for effect in [UnitEffect::Swift, UnitEffect::Bubble] {
-        undos.push(crate::actions::try_remove_effect(
-            state,
-            defender_owner,
-            defender_idx,
-            effect,
-        ));
+        undos.push(crate::actions::try_remove_effect(state, defender_owner, defender_idx, effect));
     }
 
     // Apply Poison to primary target
@@ -1526,14 +1497,7 @@ pub fn attack_unit(
             }
         }
         if atk_skills.contains(&SkillType::Eat) {
-            undos.push(eat(
-                state,
-                attacker_owner,
-                attacker_idx,
-                atk_coords,
-                def_coords,
-                &chain_before,
-            ));
+            undos.push(eat(state, attacker_owner, attacker_idx, atk_coords, def_coords, &chain_before));
         }
     } else {
         // Apply retaliation damage to attacker (skip if defender has Stiff, attacker has Surprise, or is out of range)
@@ -1591,12 +1555,7 @@ pub fn attack_unit(
             // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): the hit back is an attack on the attacker, which
             // loses Boosted, Swift and Bubble (polytopia-sim's `perform_attack`).
             for effect in [UnitEffect::Boosted, UnitEffect::Swift, UnitEffect::Bubble] {
-                undos.push(crate::actions::try_remove_effect(
-                    state,
-                    attacker_owner,
-                    attacker_idx,
-                    effect,
-                ));
+                undos.push(crate::actions::try_remove_effect(state, attacker_owner, attacker_idx, effect));
             }
 
             // Check if attacker died from retaliation
@@ -1657,9 +1616,7 @@ pub fn attack_unit(
             .tribes
             .get(&attacker_owner)
             .and_then(|t| t.units.get(attacker_idx))
-            .is_some_and(|u| {
-                has_skill(u.unit_type, SkillType::Persist) && persist_has_target(state, u)
-            });
+            .is_some_and(|u| has_skill(u.unit_type, SkillType::Persist) && persist_has_target(state, u));
 
     // End attacker's turn (unless Persist allows chain attacks or DoubleAttack allows second attack)
     if let Some(tribe) = state.tribes.get_mut(&attacker_owner) {
@@ -1783,8 +1740,7 @@ fn can_advance_onto(state: &GameState, unit: &UnitState, idx: i32) -> bool {
     };
     let unlocked = |terrain: TerrainType| {
         tribe.tech_vanilla.iter().any(|t| {
-            crate::settings::technology::technology_setting(t.tech_type).unlocks_terrain
-                == Some(terrain)
+            crate::settings::technology::technology_setting(t.tech_type).unlocks_terrain == Some(terrain)
         })
     };
     let structure = get_structure_type_at(state, idx);
@@ -1890,9 +1846,7 @@ pub fn spawn_spores(state: &mut GameState, idx: i32) -> UndoCallback {
         }));
         // The algae build adds an effect, so it re-runs the mover's routes and connections (algae is wetland).
         let mover = state.settings.current_player_turn_id;
-        undos.push(crate::actions::connection::update_capital_connections(
-            state, mover,
-        ));
+        undos.push(crate::actions::connection::update_capital_connections(state, mover));
     }
     undos.push(crate::actions::resource::consume_resource(
         state,
@@ -2049,11 +2003,7 @@ pub fn spawn_unit(
     // 3. Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): polytopia-sim's `spawn_unit` checks the tile for poison
     // as a step does, so a unit placed on a Fungi or a Clathrus (an infiltration's Daggers) starts poisoned.
     if steps_onto_poison(state, owner, unit_type, tile_idx) {
-        if let Some(new_idx) = state
-            .tribes
-            .get(&owner)
-            .and_then(|t| t.units.len().checked_sub(1))
-        {
+        if let Some(new_idx) = state.tribes.get(&owner).and_then(|t| t.units.len().checked_sub(1)) {
             undos.push(poison_unit(state, owner, new_idx));
         }
     }
@@ -2294,9 +2244,7 @@ pub fn infiltrate_city(
     let count = level.clamp(0, 5) as usize;
 
     // 1. The infiltrator is used up.
-    undos.push(remove_unit_counted(
-        state, unit_owner, unit_idx, None, None, false,
-    ));
+    undos.push(remove_unit_counted(state, unit_owner, unit_idx, None, None, false));
 
     // 2. The city's unit takes a Dagger's attack.
     let defender = state.tribes.iter().find_map(|(&o, t)| {
@@ -2394,19 +2342,11 @@ pub fn infiltrate_city(
 /// Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): whether a unit of `owner` and type `unit_type` that steps
 /// onto `tile_idx` is poisoned there (polytopia-sim's `check_step_on_poison`): the tile holds a Fungi or a Clathrus, the
 /// unit's tribe does not resist poison (Cymanti does) and the unit cannot fly.
-pub fn steps_onto_poison(
-    state: &GameState,
-    owner: PlayerId,
-    unit_type: UnitType,
-    tile_idx: i32,
-) -> bool {
+pub fn steps_onto_poison(state: &GameState, owner: PlayerId, unit_type: UnitType, tile_idx: i32) -> bool {
     matches!(
         get_structure_type_at(state, tile_idx),
         Some(StructureType::Fungi | StructureType::Clathrus)
-    ) && state
-        .tribes
-        .get(&owner)
-        .is_some_and(|t| t.tribe_type != crate::types::TribeType::Cymanti)
+    ) && state.tribes.get(&owner).is_some_and(|t| t.tribe_type != crate::types::TribeType::Cymanti)
         && !has_skill(unit_type, SkillType::Fly)
 }
 
@@ -2416,10 +2356,7 @@ fn direction_of(state: &GameState, from: i32, to: i32) -> i32 {
     let size = state.settings.size;
     let (dx, dy) = (to % size - from % size, to / size - from / size);
     if dx.abs().max(dy.abs()) < 2 {
-        return DIRECTIONS
-            .iter()
-            .position(|&d| d == (dx, dy))
-            .map_or(8, |d| d as i32);
+        return DIRECTIONS.iter().position(|&d| d == (dx, dy)).map_or(8, |d| d as i32);
     }
     let mut best = 0;
     let mut dir = 0;
@@ -2435,25 +2372,14 @@ fn direction_of(state: &GameState, from: i32, to: i32) -> i32 {
 }
 
 /// polytopia-sim's direction deltas, indexed by facing.
-const DIRECTIONS: [(i32, i32); 8] = [
-    (-1, -1),
-    (-1, 0),
-    (-1, 1),
-    (0, 1),
-    (1, 1),
-    (1, 0),
-    (1, -1),
-    (0, -1),
-];
+const DIRECTIONS: [(i32, i32); 8] = [(-1, -1), (-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1)];
 
 /// The tiles of a unit's tail, its own first (unit index, tile).
 fn chain_tiles(state: &GameState, owner: PlayerId, head: usize) -> Vec<(usize, i32)> {
     let mut out = Vec::new();
     let mut next = Some(head);
     while let Some(i) = next {
-        let Some(u) = state.tribes.get(&owner).and_then(|t| t.units.get(i)) else {
-            break;
-        };
+        let Some(u) = state.tribes.get(&owner).and_then(|t| t.units.get(i)) else { break };
         if out.iter().any(|&(j, _)| j == i) {
             break;
         }
@@ -2467,14 +2393,7 @@ fn chain_tiles(state: &GameState, owner: PlayerId, head: usize) -> Vec<(usize, i
 /// advance). A new Segment (no home, used up) joins the end of the tail, on the first free tile round the last unit
 /// that a Segment could stand on, searched from behind that unit's facing outwards; none fits, none grows. Polyfish
 /// does not keep facings, so the facing is the one this attack gave (`before`: the chain's tiles before the advance).
-fn eat(
-    state: &mut GameState,
-    owner: PlayerId,
-    head: usize,
-    origin: i32,
-    target: i32,
-    before: &[(usize, i32)],
-) -> UndoCallback {
+fn eat(state: &mut GameState, owner: PlayerId, head: usize, origin: i32, target: i32, before: &[(usize, i32)]) -> UndoCallback {
     let chain = chain_tiles(state, owner, head);
     let Some(&(tail, tail_tile)) = chain.last() else {
         return Box::new(|_| {});
@@ -2497,9 +2416,7 @@ fn eat(
             continue;
         }
         let at = y * size + x;
-        if get_true_unit_at(state, at).is_some()
-            || !crate::moves::segment_may_stand(state, owner, tail_tile, at)
-        {
+        if get_true_unit_at(state, at).is_some() || !crate::moves::segment_may_stand(state, owner, tail_tile, at) {
             continue;
         }
         let mut undos = vec![spawn_unit(state, owner, UnitType::Segment, at, true)];
@@ -2513,12 +2430,7 @@ fn eat(
             }
         }));
         let segment = state.tribes[&owner].units[new_idx].clone();
-        undos.push(crate::actions::discovery::discover_tiles(
-            state,
-            owner,
-            Some(&segment),
-            None,
-        ));
+        undos.push(crate::actions::discovery::discover_tiles(state, owner, Some(&segment), None));
         return crate::actions::chain_undos(undos);
     }
     Box::new(|_| {})
@@ -2587,10 +2499,7 @@ pub fn boost_unit(state: &mut GameState, unit_idx: i32) -> UndoCallback {
         let Some(idx) = tribe.units.iter().position(|u| u.coords.idx == adj_idx) else {
             continue;
         };
-        if tribe.units[idx]
-            .effects
-            .insert(crate::types::UnitEffect::Swift)
-        {
+        if tribe.units[idx].effects.insert(crate::types::UnitEffect::Swift) {
             undos.push(Box::new(move |s| {
                 if let Some(t) = s.tribes.get_mut(&unit_owner) {
                     if let Some(u) = t.units.get_mut(idx) {
@@ -2634,13 +2543,7 @@ pub fn convert_unit(
     } else {
         crate::functions::get_capital_city(state, converter_owner)
             .map(|c| c.idx)
-            .or_else(|| {
-                state.tribes[&converter_owner]
-                    .cities
-                    .iter()
-                    .map(|c| c.idx)
-                    .min()
-            })
+            .or_else(|| state.tribes[&converter_owner].cities.iter().map(|c| c.idx).min())
             .map(|idx| Coords::from_index(idx, state.settings.size))
     };
     let rituals = crate::settings::technology::has_technology(
@@ -2789,9 +2692,7 @@ pub fn convert_by_attack(
     converter_idx: usize,
     target_tile: i32,
 ) -> Result<UndoCallback, String> {
-    let converter_tile = state.tribes[&converter_owner].units[converter_idx]
-        .coords
-        .idx;
+    let converter_tile = state.tribes[&converter_owner].units[converter_idx].coords.idx;
     let mut undos: Vec<UndoCallback> = vec![convert_unit(state, converter_tile, target_tile)?];
 
     let converter = &mut state.tribes.get_mut(&converter_owner).unwrap().units[converter_idx];
@@ -2800,11 +2701,7 @@ pub fn convert_by_attack(
     converter.moved = true;
     converter.attacked = true;
     undos.push(Box::new(move |s: &mut GameState| {
-        if let Some(u) = s
-            .tribes
-            .get_mut(&converter_owner)
-            .and_then(|t| t.units.get_mut(converter_idx))
-        {
+        if let Some(u) = s.tribes.get_mut(&converter_owner).and_then(|t| t.units.get_mut(converter_idx)) {
             u.moved = old_moved;
             u.attacked = old_attacked;
             if had_double {
@@ -2853,8 +2750,7 @@ pub fn disband_unit(
     // Pirate 1. The refund goes to the unit's owner (the player who disbands it, or a player losing their last city,
     // row U7). A disbanded unit is no casualty and drops no spores (T3's `military::disband_one`).
     let passenger = state.tribes[&unit_owner].units[unit_idx].passenger_type;
-    let full =
-        get_unit_setting(unit_type).cost + passenger.map(|p| get_unit_setting(p).cost).unwrap_or(0);
+    let full = get_unit_setting(unit_type).cost + passenger.map(|p| get_unit_setting(p).cost).unwrap_or(0);
     let refund = full.div_euclid(2);
 
     let mut undos = Vec::new();
@@ -2863,18 +2759,12 @@ pub fn disband_unit(
         .remove(&UnitEffect::Poison);
     if poisoned {
         undos.push(Box::new(move |s: &mut GameState| {
-            if let Some(u) = s
-                .tribes
-                .get_mut(&unit_owner)
-                .and_then(|t| t.units.get_mut(unit_idx))
-            {
+            if let Some(u) = s.tribes.get_mut(&unit_owner).and_then(|t| t.units.get_mut(unit_idx)) {
                 u.effects.insert(UnitEffect::Poison);
             }
         }) as UndoCallback);
     }
-    undos.push(remove_unit_counted(
-        state, unit_owner, unit_idx, None, None, false,
-    ));
+    undos.push(remove_unit_counted(state, unit_owner, unit_idx, None, None, false));
     if refund > 0 {
         if unit_owner == state.settings.current_player_turn_id {
             undos.push(gain_stars(state, refund));
@@ -2974,8 +2864,7 @@ pub fn upgrade_unit_paying(
             let new_max_hp = crate::functions::get_unit_max_health(unit);
             unit.health = (new_max_hp - damage).max(1.0);
 
-            let (old_created, old_kills, old_veteran) =
-                (unit.created_turn, unit.kills, unit.veteran);
+            let (old_created, old_kills, old_veteran) = (unit.created_turn, unit.kills, unit.veteran);
             if unit.passenger_type.is_none() {
                 unit.created_turn = now;
                 unit.kills = 0;

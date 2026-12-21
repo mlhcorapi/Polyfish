@@ -215,9 +215,7 @@ pub(super) fn generate_build_moves_with_occupancy(
                     None => continue,
                 };
                 if tile.owner != pov_id
-                    || tile
-                        .ruling_city_coords
-                        .is_some_and(|coords| coords.idx != city.idx)
+                    || tile.ruling_city_coords.is_some_and(|coords| coords.idx != city.idx)
                 {
                     continue;
                 }
@@ -253,11 +251,7 @@ pub(super) fn generate_build_moves_with_occupancy(
                         // (polytopia-sim's `can_build_on`).
                         if settings.terrain_types.contains(&tile.terrain_type)
                             && !tile.is_algae()
-                            && state
-                                .resources
-                                .get(&idx)
-                                .and_then(|r| r.as_ref())
-                                .map(|r| r.resource_type)
+                            && state.resources.get(&idx).and_then(|r| r.as_ref()).map(|r| r.resource_type)
                                 != Some(crate::types::ResourceType::Fruit)
                         {
                             moves.push(Box::new(BuildMove::new(idx, struct_type)));
@@ -283,8 +277,7 @@ pub(super) fn generate_build_moves_with_occupancy(
 
                     if settings.limited_per_city {
                         let already_has = city._territory.iter().any(|&t_idx| {
-                            crate::functions::get_structure_type_at(state, t_idx)
-                                == Some(struct_type)
+                            crate::functions::get_structure_type_at(state, t_idx) == Some(struct_type)
                         });
                         if already_has {
                             continue;
@@ -318,17 +311,13 @@ pub(super) fn generate_build_moves_with_occupancy(
                     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): a Sanctuary needs a forest beside it, any
                     // tile's (the game's `adjacency_requirements`, polytopia-sim's `can_build_on`).
                     if struct_type == StructureType::Sanctuary
-                        && !crate::functions::get_adjacent_indices(state, idx, 1)
-                            .iter()
-                            .any(|n_idx| {
-                                state
-                                    .tiles
-                                    .get(n_idx)
-                                    .is_some_and(|t| t.terrain_type == TerrainType::Forest)
-                            })
+                        && !crate::functions::get_adjacent_indices(state, idx, 1).iter().any(|n_idx| {
+                            state.tiles.get(n_idx).is_some_and(|t| t.terrain_type == TerrainType::Forest)
+                        })
                     {
                         continue;
                     }
+
 
                     moves.push(Box::new(BuildMove::new(idx, struct_type)));
                 }
@@ -402,9 +391,7 @@ pub fn terrain_allows(
         || ((tile.is_algae() || tile.is_flooded())
             && terrain != TerrainType::Forest
             && terrains.contains(&TerrainType::Wetland))
-        || (tile.is_flooded()
-            && terrain == TerrainType::Forest
-            && terrains.contains(&TerrainType::Mangrove))
+        || (tile.is_flooded() && terrain == TerrainType::Forest && terrains.contains(&TerrainType::Mangrove))
 }
 
 /// Rules v123 (Polytopia-Bot plan 11, row B3): the direction a bridge on `idx` would span, read from the true terrain
@@ -441,8 +428,7 @@ fn is_structure_unlocked(tribe: &crate::states::TribeState, struct_type: Structu
         }
     }
 
-    let target = if tribe.tribe_type == TribeType::Polaris && struct_type == StructureType::IceBank
-    {
+    let target = if tribe.tribe_type == TribeType::Polaris && struct_type == StructureType::IceBank {
         StructureType::Market
     } else {
         struct_type
@@ -458,16 +444,11 @@ fn is_structure_unlocked(tribe: &crate::states::TribeState, struct_type: Structu
         }
         // Rules v123 (Polytopia-Bot plan 11 amendment 3): each unlock is read through the tribe's replacements.
         let settings = technology_setting(tech.tech_type);
-        let own =
-            |s: StructureType| crate::settings::structures::tribe_structure(s, tribe.tribe_type);
+        let own = |s: StructureType| crate::settings::structures::tribe_structure(s, tribe.tribe_type);
         if settings.unlocks_structure.and_then(own) == Some(target) {
             return true;
         }
-        if settings
-            .unlocks_special_structures
-            .iter()
-            .any(|&s| own(s) == Some(target))
-        {
+        if settings.unlocks_special_structures.iter().any(|&s| own(s) == Some(target)) {
             return true;
         }
     }

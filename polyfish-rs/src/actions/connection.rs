@@ -79,13 +79,11 @@ fn unlocked_movements(state: &GameState, player: i32) -> u16 {
 fn can_embark(state: &GameState, player: i32) -> bool {
     state.tribes.get(&player).is_some_and(|tribe| {
         let port = |s: &StructureType| {
-            crate::settings::structures::tribe_structure(*s, tribe.tribe_type)
-                == Some(StructureType::Port)
+            crate::settings::structures::tribe_structure(*s, tribe.tribe_type) == Some(StructureType::Port)
         };
         tribe.tech_vanilla.iter().any(|tech| {
             let settings = crate::settings::technology::technology_setting(tech.tech_type);
-            settings.unlocks_structure.iter().any(port)
-                || settings.unlocks_special_structures.iter().any(port)
+            settings.unlocks_structure.iter().any(port) || settings.unlocks_special_structures.iter().any(port)
         })
     })
 }
@@ -393,10 +391,7 @@ pub fn capital_reach(state: &GameState, tribe_id: i32, target: i32) -> Option<(i
     let board = Board::read(state);
     let route = routes(state, &board);
     let reached = reachable(state, &board, &route, capital as usize);
-    Some((
-        capital,
-        reached.get(target as usize).copied().unwrap_or(false),
-    ))
+    Some((capital, reached.get(target as usize).copied().unwrap_or(false)))
 }
 
 /// Update capital connections for a tribe (T3's `structures::connections`): each of its cities other than the

@@ -34,9 +34,7 @@ impl Move for EnchantAnimalMove {
 
         // 1. Consume Resource. Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): the game is used up (a consumed
         // build, polytopia-sim's `build`); before, it was replaced by game and stayed.
-        undos.push(crate::actions::resource::consume_resource(
-            state, tile_idx, None,
-        ));
+        undos.push(crate::actions::resource::consume_resource(state, tile_idx, None));
 
         // 2. Spend Stars (Costs three stars)
         undos.push(crate::actions::spend_stars(state, cost));
@@ -60,17 +58,8 @@ impl Move for EnchantAnimalMove {
         ));
         // It looks around as a trained unit does (polytopia-sim's `spawn_unit` explores; found by the rules gate: a
         // Polytaur beside a corner found its Lighthouse there).
-        let polytaur = state
-            .tribes
-            .get(&pov_id)
-            .and_then(|t| t.units.last())
-            .cloned();
-        undos.push(crate::actions::discovery::discover_tiles(
-            state,
-            pov_id,
-            polytaur.as_ref(),
-            None,
-        ));
+        let polytaur = state.tribes.get(&pov_id).and_then(|t| t.units.last()).cloned();
+        undos.push(crate::actions::discovery::discover_tiles(state, pov_id, polytaur.as_ref(), None));
 
         Ok(MoveResult {
             undo: chain_undos(undos),

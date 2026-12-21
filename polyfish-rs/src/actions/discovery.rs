@@ -166,8 +166,7 @@ fn explore(
                     if let Some(Some(struct_state)) = state.structures.get(&idx) {
                         if struct_state.structure_type == StructureType::Lighthouse {
                             let capital = get_capital_city(state, pov_id);
-                            let city =
-                                capital.or_else(|| state.tribes.get(&pov_id)?.cities.first());
+                            let city = capital.or_else(|| state.tribes.get(&pov_id)?.cities.first());
                             if let Some(city) = city {
                                 let notice = state.settings._verbose.then(|| {
                                     let recipient = if capital.is_some() {

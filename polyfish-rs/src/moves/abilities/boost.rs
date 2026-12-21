@@ -27,11 +27,7 @@ impl Move for BoostMove {
         let (unit_owner, unit_idx_in_tribe) = {
             let mut found = None;
             for (tribe_id, tribe) in &state.tribes {
-                if let Some(pos) = tribe
-                    .units
-                    .iter()
-                    .position(|u| u.coords.idx == self.src_index)
-                {
+                if let Some(pos) = tribe.units.iter().position(|u| u.coords.idx == self.src_index) {
                     found = Some((*tribe_id, pos));
                     break;
                 }
@@ -43,8 +39,7 @@ impl Move for BoostMove {
         };
 
         let undo_boost = crate::actions::units::boost_unit(state, self.src_index);
-        let undo_exhaust =
-            crate::actions::units::end_unit_turn(state, unit_owner, unit_idx_in_tribe);
+        let undo_exhaust = crate::actions::units::end_unit_turn(state, unit_owner, unit_idx_in_tribe);
 
         Ok(MoveResult {
             undo: crate::actions::chain_undos(vec![undo_boost, undo_exhaust]),

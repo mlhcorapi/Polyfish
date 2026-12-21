@@ -288,8 +288,8 @@ pub fn sync_sanctuaries_around(state: &mut GameState, idx: i32) -> UndoCallback 
     tiles.push(idx);
     let mut old_levels: Vec<(i32, i32)> = Vec::new();
     for j in tiles {
-        let is_sanctuary = get_structure_at(state, j)
-            .is_some_and(|s| s.structure_type == StructureType::Sanctuary);
+        let is_sanctuary =
+            get_structure_at(state, j).is_some_and(|s| s.structure_type == StructureType::Sanctuary);
         if !is_sanctuary {
             continue;
         }
@@ -343,8 +343,7 @@ pub fn adjust_building_population(
     before: &std::collections::BTreeMap<i32, i32>,
 ) -> UndoCallback {
     let after = population_contribution(state);
-    let tiles: std::collections::BTreeSet<i32> =
-        before.keys().chain(after.keys()).copied().collect();
+    let tiles: std::collections::BTreeSet<i32> = before.keys().chain(after.keys()).copied().collect();
     let mut amount: std::collections::BTreeMap<i32, i32> = std::collections::BTreeMap::new();
     for idx in tiles {
         let delta = after.get(&idx).copied().unwrap_or(0) - before.get(&idx).copied().unwrap_or(0);
@@ -500,9 +499,7 @@ pub fn build_algae(state: &mut GameState, idx: i32) -> UndoCallback {
         ));
     }
     let pov_id = state.settings.current_player_turn_id;
-    undos.push(crate::actions::connection::update_capital_connections(
-        state, pov_id,
-    ));
+    undos.push(crate::actions::connection::update_capital_connections(state, pov_id));
     chain_undos(undos)
 }
 
@@ -525,11 +522,7 @@ fn adjust_structure_population(
     };
 
     for nearby_idx in get_adjacent_indices(state, idx, 1) {
-        if !state
-            .tiles
-            .get(&nearby_idx)
-            .is_some_and(|tile| tile.owner == owner)
-        {
+        if !state.tiles.get(&nearby_idx).is_some_and(|tile| tile.owner == owner) {
             continue;
         }
         let Some(nearby) = get_structure_at(state, nearby_idx) else {
@@ -541,9 +534,7 @@ fn adjust_structure_population(
 
         // A new input building can also feed an existing improvement across a city border.
         let nearby_settings = get_structure_setting(nearby.structure_type);
-        if nearby_settings.reward_pop > 0
-            && nearby_settings.adjacent_types.contains(&structure_type)
-        {
+        if nearby_settings.reward_pop > 0 && nearby_settings.adjacent_types.contains(&structure_type) {
             if let Some(nearby_city) = get_city_owning_tile(state, nearby_idx) {
                 undos.push(add_population(
                     state,
@@ -563,13 +554,8 @@ fn adjust_structure_population(
 /// Rules v123 (Polytopia-Bot plan 11 amendment 3, row K2; the owner's ruling of 2026-12-21, after polytopia-sim): the
 /// ruin's veteran Rammer scores the Warrior it carries, as [`crate::score::get_unit_score`] counts a passenger. T3, and
 /// Polyfish before, scored the Rammer only, so the stored score drifted 10 below the recomputed one.
-fn score_ruin_passenger(
-    state: &mut GameState,
-    owner: crate::states::PlayerId,
-    passenger: UnitType,
-) -> UndoCallback {
-    let gain =
-        crate::score::UNIT_COST_SCORE * crate::settings::units::get_unit_setting(passenger).cost;
+fn score_ruin_passenger(state: &mut GameState, owner: crate::states::PlayerId, passenger: UnitType) -> UndoCallback {
+    let gain = crate::score::UNIT_COST_SCORE * crate::settings::units::get_unit_setting(passenger).cost;
     if let Some(t) = state.tribes.get_mut(&owner) {
         t.score += gain;
     }
