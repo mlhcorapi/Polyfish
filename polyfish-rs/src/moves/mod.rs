@@ -2,7 +2,8 @@
 // Modified 2026-12-17 (Polytopia-Bot plan amendment 14): the counter is a span, timed as self-time when profiling.
 // Modified 2026-12-20 (Polytopia-Bot plan 13, amendment 2): each family of the list is timed when profiling (S3's profile).
 // Modified 2026-12-21 (Polytopia-Bot plan 13, S3): the reachable-tile and path searches ask each tile's pure checks once
-// per search (`TileAnswers`); the reachable tiles are kept in a dense array. The searches before are kept for tests as
+// per search (`TileAnswers`), the path search reads the tiles units stand on once (`OccupiedTiles`); the reachable tiles
+// are kept in a dense array. The searches before are kept for tests as
 // `compute_reachable_tiles_reference` and `compute_shortest_path_reference`.
 //! Move generation and move types
 //!
@@ -832,7 +833,8 @@ fn compute_reachable_tiles_reference(
 /// reference Dijkstra).
 ///
 /// Polytopia-Bot plan 13, S3: each tile's `is_steppable`, zone of control and `is_roadpath_and_usable` are asked once
-/// per search ([`TileAnswers`]); the search is otherwise `compute_shortest_path_reference`'s, step for step.
+/// per search ([`TileAnswers`]), and both checks skip the tiles no unit stands on ([`OccupiedTiles`], as the legal
+/// list's step search does); the search is otherwise `compute_shortest_path_reference`'s, step for step.
 pub fn compute_shortest_path(
     state: &GameState,
     unit: &UnitState,
@@ -851,6 +853,9 @@ pub fn compute_shortest_path(
     let mut steppable = TileAnswers::new(n);
     let mut zocs = TileAnswers::new(n);
     let mut roads = TileAnswers::new(n);
+    // The tiles units stand on, read once: a tile no unit stands on holds no unit for `is_steppable` and no enemy for
+    // the zone of control, so the checks answer as with `None`.
+    let occupied = OccupiedTiles::new(state);
     let (tx, ty) = (target_idx % size, target_idx / size);
     let dist = |i: i32| {
         let (dx, dy) = (tx - i % size, ty - i / size);
@@ -884,7 +889,7 @@ pub fn compute_shortest_path(
                     }
                     let dest = y * size + x;
                     let accessible = dest == source
-                        || (steppable.get(dest, || is_steppable(state, unit, dest, false, None))
+                        || (steppable.get(dest, || is_steppable(state, unit, dest, false, Some(&occupied)))
                             && !bridge_blocks(state, unit, at, dest));
                     if !accessible {
                         continue;
@@ -896,7 +901,7 @@ pub fn compute_shortest_path(
                         fly,
                         at,
                         dest,
-                        &mut |i| zocs.get(i, || is_adjacent_to_enemy(state, i, unit.owner, None)),
+                        &mut |i| zocs.get(i, || is_adjacent_to_enemy(state, i, unit.owner, Some(&occupied))),
                         &mut |i| roads.get(i, || is_roadpath_and_usable(state, unit, i)),
                     ) + here;
                     let old = cost_so_far[dest as usize];
