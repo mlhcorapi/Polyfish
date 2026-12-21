@@ -4,7 +4,7 @@
 //! Either failing explains "Insufficient stars" errors during tree descent.
 
 use polyfish::game::Game;
-use polyfish::types::{MapSize, MapType};
+use polyfish::types::{MapSize, MapType, TribeType};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
@@ -126,16 +126,29 @@ fn descent_check(game: &mut Game, rng: &mut StdRng, depth: u32) {
 #[test]
 #[ignore]
 fn test_simulate_undo_integrity() {
+    fuzz_undo(vec![TribeType::Imperius, TribeType::Bardur], 12);
+}
+
+// The same probe with Elyrion against Bardur over 20 turns (Polytopia-Bot plan 11 amendment 3: Enchant Animal, the
+// dragons' upgrades and growth, the Sanctuary).
+#[test]
+#[ignore]
+fn test_simulate_undo_integrity_elyrion() {
+    fuzz_undo(vec![TribeType::Elyrion, TribeType::Bardur], 20);
+}
+
+fn fuzz_undo(tribes: Vec<TribeType>, max_turns: i32) {
     for game_seed in 0..30i64 {
         let gen_settings = polyfish::mapgen::MapGenSettings {
             size: MapSize::Tiny,
             map_type: MapType::Drylands,
+            tribes: tribes.clone(),
             seed: game_seed,
             ..Default::default()
         };
         let mut game = Game::new();
         game.state = polyfish::mapgen::generate(gen_settings);
-        game.state.settings.max_turns = 12;
+        game.state.settings.max_turns = max_turns;
         game.post_load();
 
         let mut rng = StdRng::seed_from_u64(game_seed as u64);

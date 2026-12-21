@@ -98,10 +98,12 @@ fn autonomous_savings_protect_stars_from_paid_abilities() {
     let mut growth = Growth::default();
     growth.savings.floor = 12;
     for (version, burn_cost, enchant_cost) in [
-        (GameVersion::AquarionRework, 4, 2),
-        (GameVersion::CymantiRework, 3, 1),
+        (GameVersion::AquarionRework as i32, 4, 2),
+        (GameVersion::CymantiRework as i32, 3, 1),
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): Enchant Animal costs 3 from version 120.
+        (crate::research::RULES_VERSION, 3, 3),
     ] {
-        game.state.settings.version = version as i32;
+        game.state.settings.version = version;
         let actions: [(Box<dyn Move>, i32); 4] = [
             (Box::new(EstablishEmbassyMove::new(0, 2)), 5),
             (Box::new(GrowForestMove::new(0)), 5),
