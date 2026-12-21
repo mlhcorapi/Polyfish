@@ -10,7 +10,7 @@ use crate::functions::{
 use crate::settings::structures::get_structure_setting;
 use crate::states::{GameState, StructureState};
 use crate::types::{
-    CityRewardType, RuinsRewardType, StructureType, TechnologyType, TerrainType, TribeType,
+    ResourceType, RuinsRewardType, StructureType, TechnologyType, TerrainType, TribeType,
     UnitType,
 };
 
@@ -624,8 +624,8 @@ fn lost_city_due(state: &GameState, player: crate::PlayerId, idx: i32) -> bool {
 
 /// The Lost City (polytopia-sim's `found_lost_city`, rules v123): the four tiles beside the ruin (not the diagonals)
 /// turn to shallow water unless they are ice, the ruin's tile becomes a flooded field with a village that `player`
-/// captures at once, and the examiner takes it as its home unless it is Independent. polytopia-sim also draws resources
-/// round the new city with the game's hash; Polyfish draws none. Before, a random level 3 city with walls on the ocean.
+/// captures at once (after the resources round it are drawn, [`lost_city_resources`]), and the examiner takes it as its
+/// home unless it is Independent. Before, a random level 3 city with walls on the ocean.
 fn found_lost_city(state: &mut GameState, player: crate::PlayerId, idx: i32) -> UndoCallback {
     let size = state.settings.size;
     let (x, y) = (idx % size, idx / size);
@@ -670,6 +670,7 @@ fn found_lost_city(state: &mut GameState, player: crate::PlayerId, idx: i32) -> 
             s.structures.shift_remove(&idx);
         }
     }));
+    undos.push(lost_city_resources(state, player, idx));
     if let Ok(undo) = crate::actions::city::capture_city(state, idx) {
         undos.push(undo);
     }
@@ -685,6 +686,96 @@ fn found_lost_city(state: &mut GameState, player: crate::PlayerId, idx: i32) -> 
         }));
     }
     chain_undos(undos)
+}
+
+/// The game's resource odds for a tribe's land, by resource id (polytopia-sim's `tribe_continent_modifiers`: a
+/// continent's defaults, Aqua Crop 0.3 for every tribe, each scaled by the tribe's `resource_modifier`).
+fn tribe_resource_odds(tribe: TribeType) -> [f32; 10] {
+    // none, game, crop, fish, whale, metal, fruit, spores, starfish, aqua crop
+    let mut odds = [0.0, 0.5, 0.5, 0.5, 0.0, f32::from_bits(0x3f4c_cccd), 0.5, 0.0, 0.0, f32::from_bits(0x3e99_999a)];
+    let scale: &[(usize, f32)] = match tribe {
+        TribeType::AiMo => &[(2, 0.1)],
+        TribeType::Aquarion => &[(9, 1.5), (2, 0.5)],
+        TribeType::Bardur => &[(2, 0.0)],
+        TribeType::Elyrion => &[(2, 1.5)],
+        TribeType::Imperius => &[(6, 2.0), (1, 0.5)],
+        TribeType::Kickoo => &[(3, 1.5)],
+        TribeType::Oumaji => &[(1, 0.2)],
+        TribeType::Quetzali => &[(2, 0.1), (6, 2.0)],
+        TribeType::Vengir => &[(3, 0.1), (6, 0.1), (1, 0.1), (5, 2.0)],
+        TribeType::XinXi => &[(5, 1.5)],
+        TribeType::Yadakk => &[(6, 1.5)],
+        TribeType::Zebasi => &[(6, 0.5)],
+        TribeType::Cymanti => &[(2, 0.0), (7, 0.3)],
+        _ => &[],
+    };
+    for &(kind, value) in scale {
+        odds[kind] = value * if odds[kind] > 0.0 { odds[kind] } else { 1.0 };
+    }
+    odds
+}
+
+/// The Lost City's resources (polytopia-sim's `found_lost_city`, rules v123): each free tile within 1 of the new city,
+/// then each free tile at distance 2 whose seeded hash of `(x, y)` is at most 1/3, gets a resource drawn as the game's
+/// generator draws one (`add_resource`, keyed by the game's seed, with the player's tribe odds): every resource whose
+/// hash of `(x, y, id)` is within its odds and whose terrain fits is eligible, and the hash of `(x, y, 10)` picks one.
+/// A free tile has no resource, no building but a road, and no owner. No random draws are spent.
+fn lost_city_resources(state: &mut GameState, player: crate::PlayerId, idx: i32) -> UndoCallback {
+    const UNIT: f32 = 1.0 / 4_294_967_296.0;
+    let size = state.settings.size;
+    let seed = state.settings.seed as u32;
+    let hash = |words: &[i32]| crate::hash::get_hash(seed, words) as f32 * UNIT;
+    let Some(tribe) = state.tribes.get(&player).map(|t| t.tribe_type) else {
+        return Box::new(|_| {});
+    };
+    let odds = tribe_resource_odds(tribe);
+    let (cx, cy) = (idx % size, idx / size);
+    let mut added = Vec::new();
+    for ring in 1..=2 {
+        let share = if ring == 1 { 1.0 } else { 1.0 / 3.0 };
+        for x in cx - ring..=cx + ring {
+            for y in cy - ring..=cy + ring {
+                if x < 0 || y < 0 || x >= size || y >= size || (x - cx).abs().max((y - cy).abs()) != ring {
+                    continue;
+                }
+                let i = y * size + x;
+                let Some(tile) = state.tiles.get(&i) else { continue };
+                let built = get_structure_at(state, i).is_some_and(|s| s.structure_type != StructureType::Road);
+                if hash(&[x, y]) > share || state.resources.get(&i).is_some() || built || tile.owner != 0 {
+                    continue;
+                }
+                let terrain = tile.terrain_type;
+                let eligible: Vec<ResourceType> = (0..10)
+                    .filter(|&k| odds[k] != 0.0 && hash(&[x, y, k as i32]) <= odds[k])
+                    .filter_map(|k| {
+                        let (kind, fits) = match k {
+                            1 => (ResourceType::Game, terrain == TerrainType::Forest),
+                            2 => (ResourceType::Crop, terrain == TerrainType::Field),
+                            3 => (ResourceType::Fish, matches!(terrain, TerrainType::Water | TerrainType::Ocean)),
+                            5 => (ResourceType::Metal, terrain == TerrainType::Mountain),
+                            6 => (ResourceType::Fruit, terrain == TerrainType::Field),
+                            7 => (ResourceType::Spores, matches!(terrain, TerrainType::Field | TerrainType::Forest)),
+                            9 => (ResourceType::AquaCrop, matches!(terrain, TerrainType::Water | TerrainType::Ocean)),
+                            // the whale (odds 0 for every tribe) and the starfish (no odds) are never drawn
+                            _ => return None,
+                        };
+                        fits.then_some(kind)
+                    })
+                    .collect();
+                if eligible.is_empty() {
+                    continue;
+                }
+                let pick = crate::hash::get_hash(seed, &[x, y, 10]) % eligible.len() as u32;
+                state.resources.insert(i, Some(crate::states::ResourceState { resource_type: eligible[pick as usize] }));
+                added.push(i);
+            }
+        }
+    }
+    Box::new(move |s: &mut GameState| {
+        for i in added.iter().rev() {
+            s.resources.shift_remove(i);
+        }
+    })
 }
 
 /// The ruin's veteran ship for `tribe` and the veteran Warrior it carries: polytopia-sim's battleship reward (rules v123,

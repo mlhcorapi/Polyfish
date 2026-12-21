@@ -192,9 +192,11 @@ pub(super) fn generate_build_moves_with_occupancy(
         let mut pending_monument_structures = Vec::new();
         for task in crate::types::TaskType::iter() {
             let setting = get_task_setting(task);
+            // Pacifist and Converter share the Altar of Peace: list it once.
             if tribe
                 .built_unique_improvements
                 .contains(&setting.structure_type)
+                || pending_monument_structures.iter().any(|(t, _)| *t == setting.structure_type)
             {
                 continue;
             }
