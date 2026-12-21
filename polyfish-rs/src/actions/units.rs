@@ -697,6 +697,10 @@ pub fn step_unit_as(
     });
     let disembark = passenger.filter(|_| !destination.is_water_terrain());
     let mut should_remove_invis = false;
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, row K3; the owner, 2026-12-21): boarding spends the unit's attack,
+    // as both references have it (polytopia-sim's `embark`; T3's move gives no Dash after an embark), so a Cloak boarding
+    // as a Dinghy or a Dagger as a Pirate keeps no attack.
+    let mut embarked = false;
 
     // Embark logic
     if is_port
@@ -729,6 +733,10 @@ pub fn step_unit_as(
                         unit.passenger_type = Some(old_type);
                     }
                 }
+                embarked = !matches!(
+                    old_type,
+                    UnitType::Raft | UnitType::Pirate | UnitType::Juggernaut | UnitType::Dinghy
+                );
             }
         }
     }
@@ -806,6 +814,7 @@ pub fn step_unit_as(
     // If unit has dash, we might want to reset it.
     if !involuntary
         && disembark.is_none()
+        && !embarked
         && !old_moved
         && !old_attacked  // prevent Dash after Escape (which resets moved but not attacked)
         && has_dash
@@ -831,6 +840,15 @@ pub fn step_unit_as(
                     // println!("DEBUG STEP: Dash triggered! Unit {} attacked set to false", unit.coords.idx);
                 }
             }
+        }
+    }
+
+    // Rules v123 (Polytopia-Bot plan 11 amendment 3, row K3; the owner, 2026-12-21): the move that hides a Hide unit
+    // spends its attack, so a Cloak cannot infiltrate on the turn it hides (polytopia-sim's hide action; T3 sets the
+    // same flag). The undo below restores the flag.
+    if should_remove_invis {
+        if let Some(unit) = state.tribes.get_mut(&unit_owner).and_then(|t| t.units.get_mut(unit_idx)) {
+            unit.attacked = true;
         }
     }
 
@@ -2150,7 +2168,8 @@ pub fn infiltration_spawn_order(state: &GameState, owner: PlayerId, city_idx: i3
 }
 
 /// Infiltrate a city with a Cloak or Dinghy. Rules v123 (Polytopia-Bot plan 11, row C3), T3's
-/// `infiltration::execute`: the infiltrator is used up (a casualty); the city's unit, if any, is hit as by a Dagger
+/// `infiltration::execute`: the infiltrator is used up (not a casualty: Polytopia-Bot plan 11 amendment 3, row K6, the
+/// owner's ruling of 2026-12-21, after polytopia-sim; T3 counts one); the city's unit, if any, is hit as by a Dagger
 /// (no hit back; a kill counts for the infiltrator's owner, no unit gets it); the owner gains the city's own production
 /// (+1 for its owner's capital); the city riots; and as many Daggers as its level (at most 5) spawn, without a home, on
 /// [`infiltration_spawn_order`]'s tiles, a Pirate on water that is not a bridge.
@@ -2175,7 +2194,7 @@ pub fn infiltrate_city(
     let count = level.clamp(0, 5) as usize;
 
     // 1. The infiltrator is used up.
-    undos.push(remove_unit(state, unit_owner, unit_idx, None, None));
+    undos.push(remove_unit_counted(state, unit_owner, unit_idx, None, None, false));
 
     // 2. The city's unit takes a Dagger's attack.
     let defender = state.tribes.iter().find_map(|(&o, t)| {

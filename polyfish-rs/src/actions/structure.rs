@@ -467,6 +467,21 @@ fn adjust_structure_population(
 }
 
 /// Capture a ruin and gain rewards
+/// Rules v123 (Polytopia-Bot plan 11 amendment 3, row K2; the owner's ruling of 2026-12-21, after polytopia-sim): the
+/// ruin's veteran Rammer scores the Warrior it carries, as [`crate::score::get_unit_score`] counts a passenger. T3, and
+/// Polyfish before, scored the Rammer only, so the stored score drifted 10 below the recomputed one.
+fn score_ruin_passenger(state: &mut GameState, owner: crate::states::PlayerId, passenger: UnitType) -> UndoCallback {
+    let gain = crate::score::UNIT_COST_SCORE * crate::settings::units::get_unit_setting(passenger).cost;
+    if let Some(t) = state.tribes.get_mut(&owner) {
+        t.score += gain;
+    }
+    Box::new(move |s: &mut GameState| {
+        if let Some(t) = s.tribes.get_mut(&owner) {
+            t.score -= gain;
+        }
+    })
+}
+
 pub fn capture_ruin(
     state: &mut GameState,
     tile_idx: i32,
@@ -574,6 +589,7 @@ pub fn capture_ruin(
                             u.health = crate::functions::get_unit_max_health(u);
                             u.passenger_type = Some(UnitType::Warrior);
                         }
+                        undos.push(score_ruin_passenger(state, pov_id, UnitType::Warrior));
                     }
                 } else {
                     let unit_type = if let Some(t) = state.tribes.get(&pov_id) {
@@ -765,6 +781,7 @@ pub fn capture_ruin(
                                 u.passenger_type = old_pass;
                             }
                         }) as UndoCallback);
+                        undos.push(score_ruin_passenger(s, pov_id, UnitType::Warrior));
                     }
                 }
                 Err(_) => {}
