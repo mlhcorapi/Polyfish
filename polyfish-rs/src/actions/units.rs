@@ -1517,9 +1517,19 @@ pub fn attack_unit(
                 .is_some_and(|t| t.explorers.contains(&defender_owner));
         // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): nothing hits back at a Convert unit (the Shaman),
         // as polytopia-sim's `can_defender_retaliate` has it.
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): nor at a Freeze unit (the Ice Archer), whose hit
+        // only freezes the survivor (polytopia-sim's attack command), and a frozen defender does not hit back
+        // (polytopia-sim's `can_defender_retaliate`).
+        let def_frozen = state
+            .tribes
+            .get(&defender_owner)
+            .and_then(|t| t.units.get(defender_idx))
+            .is_some_and(|u| u.effects.contains(&UnitEffect::Frozen));
         let can_retaliate = !def_skills.contains(&SkillType::Stiff)
+            && !def_frozen
             && !atk_skills.contains(&SkillType::Surprise)
             && !atk_skills.contains(&SkillType::Convert)
+            && !atk_skills.contains(&SkillType::Freeze)
             && distance <= def_range
             && seen;
 
@@ -1585,20 +1595,11 @@ pub fn attack_unit(
             }
         }
 
-        // Apply freeze effect if attacker has Freeze skill
+        // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris; polytopia-sim's `freeze_unit`): a Freeze attacker
+        // freezes the unit it hit if it survived, as a freeze-area action freezes a unit (Frozen, moved and attacked,
+        // thawing at the end of its owner's turn). Before, it only added Frozen, and the defender hit back.
         if atk_skills.contains(&SkillType::Freeze) {
-            if let Some(tribe) = state.tribes.get_mut(&defender_owner) {
-                if let Some(unit) = tribe.units.get_mut(defender_idx) {
-                    unit.effects.insert(UnitEffect::Frozen);
-                }
-            }
-            undos.push(Box::new(move |s| {
-                if let Some(tribe) = s.tribes.get_mut(&defender_owner) {
-                    if let Some(unit) = tribe.units.get_mut(defender_idx) {
-                        unit.effects.remove(&UnitEffect::Frozen);
-                    }
-                }
-            }));
+            undos.push(crate::actions::freeze::freeze_unit(state, attacker_owner, def_coords));
         }
     }
 
