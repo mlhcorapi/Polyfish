@@ -1,3 +1,4 @@
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-20 (Polytopia-Bot plan 13): `ReplayCommand` derives `Eq` and `Hash`.
 use crate::moves::Move;
 use crate::types::{
     AbilityType, CityRewardType, MoveType, RuinsRewardType, StructureType, TechnologyType, UnitType,
@@ -8,7 +9,8 @@ use super::ReplayError;
 
 /// Lossless engine-facing command identity. Source command ids are not part of
 /// this representation; converters must resolve them before writing a replay.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+// Eq and Hash added in the mlhcorapi/Polyfish fork (Polytopia-Bot plan 13), so a kept list can be indexed by action.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ReplayCommand {
     Step {

@@ -1,5 +1,6 @@
 // Modified in the mlhcorapi/Polyfish fork, 2026-12-16: generate_legal_moves bumps a counter under the `op-counters` feature.
 // Modified 2026-12-17 (Polytopia-Bot plan amendment 14): the counter is a span, timed as self-time when profiling.
+// Modified 2026-12-20 (Polytopia-Bot plan 13, amendment 2): each family of the list is timed when profiling (S3's profile).
 //! Move generation and move types
 //!
 //! This module contains the Move trait and all move type implementations.
@@ -219,6 +220,14 @@ impl Move for ResignMove {
 }
 
 /// Generate all legal moves for the current player
+/// Ends a family of list building while profiling (fork, plan 13: S3's profile; `op-counters` only).
+macro_rules! family_lap {
+    ($family:ident, $moves:expr) => {
+        #[cfg(feature = "op-counters")]
+        crate::op_counters::family_lap(crate::op_counters::$family, $moves.len());
+    };
+}
+
 pub fn generate_legal_moves(state: &GameState) -> Vec<Box<dyn Move>> {
     #[cfg(feature = "op-counters")]
     let _span = crate::op_counters::span(crate::op_counters::LEGAL);
@@ -226,6 +235,8 @@ pub fn generate_legal_moves(state: &GameState) -> Vec<Box<dyn Move>> {
     if state.settings.might_winner.is_some() {
         return moves;
     }
+    #[cfg(feature = "op-counters")]
+    let _families = crate::op_counters::families(0);
 
     // let pov_id = state.settings.current_player_turn_id;
     // if let Some(tribe) = state.tribes.get(&pov_id) {
@@ -236,6 +247,7 @@ pub fn generate_legal_moves(state: &GameState) -> Vec<Box<dyn Move>> {
         return moves;
     }
     crate::moves::reward::generate_reward_moves(state, &mut moves);
+    family_lap!(F_REWARDS, moves);
     if !moves.is_empty() {
         return moves;
     }
@@ -244,16 +256,22 @@ pub fn generate_legal_moves(state: &GameState) -> Vec<Box<dyn Move>> {
     moves.push(Box::new(EndTurnMove));
 
     let occupied = OccupiedTiles::new(state);
+    family_lap!(F_SETUP, moves);
     // 2. Army Moves (Units, Summons, Upgrades)
     // Unit-action moves are emitted per unit inside generate_unit_moves.
     generate_unit_moves(state, &occupied, &mut moves);
     crate::moves::summon::generate_summon_moves(state, &mut moves);
+    family_lap!(F_SUMMONS, moves);
     crate::moves::upgrade::generate_upgrade_moves(state, &mut moves);
+    family_lap!(F_UPGRADES, moves);
 
     // 3. Econ Moves (Research, Build, Harvest, Econ Abilities)
     generate_econ_moves(state, &occupied, &mut moves);
+    family_lap!(F_ECONOMY, moves);
     crate::moves::abilities::unit_actions::generate_economic_ability_moves(state, &mut moves);
+    family_lap!(F_ECON_ABILITIES, moves);
     crate::moves::abilities::diplomacy::generate_diplomacy_moves(state, &mut moves);
+    family_lap!(F_DIPLOMACY, moves);
 
     moves
 }
@@ -304,21 +322,25 @@ fn generate_unit_moves(state: &GameState, occupied: &OccupiedTiles, moves: &mut 
         if !unit.moved && !unit.attacked {
             generate_capture_moves(state, unit, moves);
         }
+        family_lap!(F_CAPTURES, moves);
 
         // 2. Actions (Promote, Disband, Recover, Ability skills)
         crate::moves::abilities::unit_actions::generate_unit_action_moves_for_unit(
             state, tribe, unit, moves,
         );
+        family_lap!(F_UNIT_ACTIONS, moves);
 
         // 3. Attack (Requires positive health)
         if !unit.attacked && unit.health > 0.0 {
             generate_attack_moves(state, unit, unit.coords.idx, occupied, moves);
         }
+        family_lap!(F_ATTACKS, moves);
 
         // 4. Steps (Escape units will have moved=false after attacking, so this covers them)
         if !unit.moved {
             generate_step_moves(state, unit, occupied, moves);
         }
+        family_lap!(F_STEPS, moves);
     }
 }
 

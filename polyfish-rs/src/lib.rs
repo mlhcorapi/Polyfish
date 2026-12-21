@@ -1,4 +1,5 @@
 // Modified in the mlhcorapi/Polyfish fork, 2026-12-16: `op_counters` module behind the `op-counters` feature.
+// Modified 2026-12-20 (Polytopia-Bot plan 13): exports `KeptDecision` and `StateStamp`.
 //! Polyfish - Polytopia game simulator in Rust
 //!
 //! This library provides a complete simulation of the Polytopia game engine,
@@ -31,6 +32,6 @@ pub mod types;
 pub mod version_sync;
 
 pub use coords::Coords;
-pub use game::{Action, ActionError, Decision, Game, TurnRotation};
+pub use game::{Action, ActionError, Decision, Game, KeptDecision, StateStamp, TurnRotation};
 pub use states::*;
 pub use types::*;

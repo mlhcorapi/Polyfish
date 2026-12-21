@@ -1,6 +1,7 @@
 // Modified in the mlhcorapi/Polyfish fork, 2026-12-16: `fitness` made public (no behaviour change).
 // Modified 2026-12-17 (Polytopia-Bot plan amendment 14): under `op-counters`, `observation` and Expert's rollout
 // clones and `fitness` calls are counted, and Expert's search also stops when an armed priced meter is spent.
+// Modified 2026-12-20 (Polytopia-Bot plan 13): `observation` names its new state (a fresh stamp).
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use serde::{Deserialize, Serialize};
 
@@ -347,6 +348,7 @@ pub fn observation(game: &Game, pov: PlayerId) -> Game {
             tile._unit_owner_id = None;
         }
     }
+    view.restamp(); // a new state gets a name (plan 13)
     view
 }
 
