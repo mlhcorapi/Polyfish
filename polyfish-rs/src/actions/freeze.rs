@@ -1,3 +1,4 @@
+// Modified 2026-12-21 (Polytopia-Bot plan 13, S3): `can_break_ice` and `can_freeze_area` walk the neighbours without collecting them.
 //! Freezing, breaking ice and the Polaris climate.
 //!
 //! Added in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 11 amendment 3, Polaris): polytopia-sim's
@@ -385,8 +386,8 @@ pub fn can_break_ice(state: &GameState, unit: &UnitState) -> bool {
     if (unit.moved && !has_skill(unit, SkillType::Dash)) || has_skill(unit, SkillType::AutoFreeze) {
         return false;
     }
-    crate::functions::get_adjacent_indices(state, unit.coords.idx, 1)
-        .into_iter()
+    // Polytopia-Bot plan 13, S3: the neighbours as an iterator, not a collected vector (same order).
+    crate::functions::adjacent_indices(state.settings.size, unit.coords.idx, 1)
         .any(|idx| has_breakable_ice(state, idx, unit.owner))
 }
 
@@ -396,8 +397,7 @@ pub fn can_freeze_area(state: &GameState, unit: &UnitState) -> bool {
     !unit.moved
         && !unit.attacked
         && has_skill(unit, SkillType::FreezeArea)
-        && crate::functions::get_adjacent_indices(state, unit.coords.idx, 1)
-            .into_iter()
+        && crate::functions::adjacent_indices(state.settings.size, unit.coords.idx, 1)
             .any(|idx| tile_freezable(state, idx, unit.owner, false))
 }
 

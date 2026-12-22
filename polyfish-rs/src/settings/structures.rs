@@ -1,15 +1,79 @@
+// Modified in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 13, S3): a structure's terrain and adjacency
+// lists are bit sets (`TerrainSet`, `StructureSet`) with the same `contains`, `insert` and `is_empty`, in place of
+// SipHash sets looked up for every tile of every city in each legal list.
 //! Structure settings
 
 use crate::types::{ResourceType, StructureType, TerrainType, TribeType};
-use std::{collections::HashSet, sync::LazyLock};
+use std::sync::LazyLock;
 use strum::IntoEnumIterator;
+
+/// Terrain types as a bit mask (Polytopia-Bot plan 13, S3), in place of a `HashSet<TerrainType>`: the same answers.
+/// A type past bit 15 (only `Fog`, 255) is never in a set.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TerrainSet(u16);
+
+impl TerrainSet {
+    pub fn contains(&self, terrain: &TerrainType) -> bool {
+        Self::bit(*terrain).is_some_and(|bit| self.0 & bit != 0)
+    }
+
+    pub fn insert(&mut self, terrain: TerrainType) -> bool {
+        let bit = Self::bit(terrain).expect("a terrain type a set can hold");
+        let inserted = self.0 & bit == 0;
+        self.0 |= bit;
+        inserted
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0 == 0
+    }
+
+    /// The set's types in ascending order (a `HashSet`'s order was its hasher's).
+    pub fn iter(&self) -> impl Iterator<Item = TerrainType> + '_ {
+        TerrainType::iter().filter(move |terrain| self.contains(terrain))
+    }
+
+    fn bit(terrain: TerrainType) -> Option<u16> {
+        1u16.checked_shl(terrain as u32)
+    }
+}
+
+/// Structure types as a bit mask (Polytopia-Bot plan 13, S3), in place of a `HashSet<StructureType>`: the same answers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StructureSet(u128);
+
+impl StructureSet {
+    pub fn contains(&self, structure: &StructureType) -> bool {
+        Self::bit(*structure).is_some_and(|bit| self.0 & bit != 0)
+    }
+
+    pub fn insert(&mut self, structure: StructureType) -> bool {
+        let bit = Self::bit(structure).expect("a structure type a set can hold");
+        let inserted = self.0 & bit == 0;
+        self.0 |= bit;
+        inserted
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0 == 0
+    }
+
+    /// The set's types in ascending order (a `HashSet`'s order was its hasher's).
+    pub fn iter(&self) -> impl Iterator<Item = StructureType> + '_ {
+        StructureType::iter().filter(move |structure| self.contains(structure))
+    }
+
+    fn bit(structure: StructureType) -> Option<u128> {
+        u32::try_from(structure as i32).ok().and_then(|id| 1u128.checked_shl(id))
+    }
+}
 
 /// Structure configuration
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StructureSetting {
     pub cost: Option<i32>,
-    pub terrain_types: HashSet<TerrainType>,
-    pub adjacent_types: HashSet<StructureType>,
+    pub terrain_types: TerrainSet,
+    pub adjacent_types: StructureSet,
     pub resource_type: Option<ResourceType>,
     pub limited_per_city: bool,
     pub limited_per_tribe: bool,
@@ -22,7 +86,7 @@ pub struct StructureSetting {
 /// Helper macro to create terrain sets
 macro_rules! terrains {
     ($($t:expr),* $(,)?) => {{
-        let mut set = HashSet::new();
+        let mut set = TerrainSet::default();
         $(set.insert($t);)*
         set
     }};
@@ -31,7 +95,7 @@ macro_rules! terrains {
 /// Helper macro to create adjacent structure sets
 macro_rules! adjacent {
     ($($s:expr),* $(,)?) => {{
-        let mut set = HashSet::new();
+        let mut set = StructureSet::default();
         $(set.insert($s);)*
         set
     }};
@@ -345,6 +409,56 @@ mod cached_settings_tests {
     fn cached_settings_match_release_definitions() {
         for kind in StructureType::iter() {
             assert_eq!(get_structure_setting(kind), &build_structure_setting(kind), "{kind:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod set_tests {
+    //! Polytopia-Bot plan 13, S3: the bit sets answer as the `HashSet`s they replace.
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn bit_sets_answer_as_hash_sets() {
+        let mut terrains: Vec<TerrainType> = TerrainType::iter().collect();
+        terrains.push(TerrainType::Fog);
+        let structures: Vec<StructureType> = StructureType::iter().collect();
+        let mut x: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = move || {
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            x.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        };
+        for _ in 0..2000 {
+            let (mut bits, mut hashed) = (TerrainSet::default(), HashSet::new());
+            for _ in 0..(next() % 6) {
+                let t = terrains[(next() as usize) % (terrains.len() - 1)]; // Fog is never put in a set
+                assert_eq!(bits.insert(t), hashed.insert(t));
+            }
+            assert_eq!(bits.is_empty(), hashed.is_empty());
+            for t in &terrains {
+                assert_eq!(bits.contains(t), hashed.contains(t), "{t:?}");
+            }
+            assert_eq!(bits.iter().collect::<HashSet<_>>(), hashed);
+            let (mut bits, mut hashed) = (StructureSet::default(), HashSet::new());
+            for _ in 0..(next() % 6) {
+                let s = structures[(next() as usize) % structures.len()];
+                assert_eq!(bits.insert(s), hashed.insert(s));
+            }
+            assert_eq!(bits.is_empty(), hashed.is_empty());
+            for s in &structures {
+                assert_eq!(bits.contains(s), hashed.contains(s), "{s:?}");
+            }
+            assert_eq!(bits.iter().collect::<HashSet<_>>(), hashed);
+        }
+        // Every setting's sets, read back for every type.
+        for kind in StructureType::iter() {
+            let setting = get_structure_setting(kind);
+            assert_eq!(setting.terrain_types.is_empty(), terrains.iter().all(|t| !setting.terrain_types.contains(t)));
+            assert!(!setting.terrain_types.contains(&TerrainType::Fog));
+            assert_eq!(setting.adjacent_types.is_empty(), structures.iter().all(|s| !setting.adjacent_types.contains(s)));
         }
     }
 }
