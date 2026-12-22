@@ -8,18 +8,37 @@
 //! so the answer is the count comparison's in every case. A tile whose set holds an id past the mask takes the count
 //! itself. The masks are read through `BoardTiles::values`, so `states/board_tiles.rs`, whose text the fork's
 //! verification binds, is unchanged.
+//!
+//! Plan 13, S24 (2026-12-22): a simulated action explores nothing, so a simulation asks nothing. An action writes
+//! `explorers` in two places, `actions::discovery::explore` and `actions::update_exploration`, and both leave them alone
+//! unless `settings._are_you_sure` is set, which `play_generated` alone does. With the flag off the answer is "no" by
+//! construction; a debug build still counts, and asserts it, in every simulation it makes.
 
 use super::Game;
 use crate::states::GameState;
 
-/// The explorers before an action: every tile's mask, or the count where the masks do not cover the board.
+/// The explorers before an action: every tile's mask, or the count where the masks do not cover the board, or nothing
+/// in a simulation, which cannot explore.
 pub(crate) enum ExploredBefore {
+    Simulated(#[cfg(debug_assertions)] usize),
     Masks(Vec<u64>),
     Count(usize),
 }
 
 impl ExploredBefore {
+    /// Before the action that is about to run on `state`: played if `_are_you_sure` is set, else simulated.
     pub(crate) fn take(state: &GameState) -> Self {
+        if state.settings._are_you_sure {
+            Self::of_tiles(state)
+        } else {
+            ExploredBefore::Simulated(
+                #[cfg(debug_assertions)]
+                Game::explored_count(state),
+            )
+        }
+    }
+
+    fn of_tiles(state: &GameState) -> Self {
         let mut overflow = false;
         let masks: Vec<u64> = state
             .tiles
@@ -40,6 +59,17 @@ impl ExploredBefore {
     /// `Game::explored_count(state) != Game::explored_count(before)`.
     pub(crate) fn changed(&self, state: &GameState) -> bool {
         match self {
+            #[cfg(debug_assertions)]
+            ExploredBefore::Simulated(count) => {
+                assert_eq!(
+                    Game::explored_count(state),
+                    *count,
+                    "a simulated action explored"
+                );
+                false
+            }
+            #[cfg(not(debug_assertions))]
+            ExploredBefore::Simulated() => false,
             ExploredBefore::Masks(masks) => {
                 !masks_equal(state, masks)
                     && Game::explored_count(state)
@@ -119,19 +149,24 @@ mod tests {
                     .filter(|a| *a != Action::Resign)
                     .collect();
                 let action = actions[(next() as usize) % actions.len()].clone();
-                // Simulated: the search's path.
-                let mut sim = game.clone();
-                let before = ExploredBefore::take(&sim.state);
-                let count = Game::explored_count(&sim.state);
-                let undo = sim.simulate(&action, TurnRotation::NextPlayer).expect("a legal action");
-                let expected = Game::explored_count(&sim.state) != count;
-                assert_eq!(before.changed(&sim.state), expected, "game {g}, simulated {action:?}");
-                undo(&mut sim.state);
-                assert!(!before.changed(&sim.state), "game {g}: undone");
-                checks += 1;
-                changed += usize::from(expected);
+                // Simulated: the search's path. Nothing is explored (S24), whoever moves next.
+                for rotation in [TurnRotation::NextPlayer, TurnRotation::SamePlayer] {
+                    let mut sim = game.clone();
+                    let before = ExploredBefore::of_tiles(&sim.state);
+                    let count = Game::explored_count(&sim.state);
+                    let undo = sim.simulate(&action, rotation).expect("a legal action");
+                    assert_eq!(
+                        Game::explored_count(&sim.state),
+                        count,
+                        "game {g}, simulated {action:?}"
+                    );
+                    assert!(!before.changed(&sim.state), "game {g}, simulated {action:?}");
+                    undo(&mut sim.state);
+                    assert!(!before.changed(&sim.state), "game {g}: undone");
+                    checks += 1;
+                }
                 // Played: reveals tiles for real.
-                let before = ExploredBefore::take(&game.state);
+                let before = ExploredBefore::of_tiles(&game.state);
                 let count = Game::explored_count(&game.state);
                 let _ = game.play(&action).expect("a legal action");
                 let expected = Game::explored_count(&game.state) != count;

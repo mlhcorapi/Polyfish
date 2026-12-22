@@ -175,8 +175,9 @@ impl Decision<'_> {
             .game
             .simulate_generated_with_rotation(selected.as_ref(), Some(rotation))
             .ok_or(ActionError::ExecutionFailed)?;
-        // The child's stamp names the path (plan 13): the same state and index always give the same stamp.
-        self.game.state._stamp = self.stamp.child(index, rotation);
+        // The child's stamp names the path (plan 13): the same state and action always give the same stamp.
+        let action = Action::from_move(selected.as_ref()).expect("generated move has an action identity");
+        self.game.state._stamp = self.stamp.child(&action, rotation);
         Ok(undo)
     }
 

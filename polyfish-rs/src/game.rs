@@ -29,7 +29,7 @@ mod decision;
 mod explored;
 mod kept;
 pub use decision::{Action, ActionError, Decision, TurnRotation};
-pub use kept::{KeptDecision, StateStamp, set_shadow, shadow};
+pub use kept::{KeptDecision, KeptMove, StateStamp, Trial, set_shadow, shadow};
 
 /// Starting owner ID (first player)
 pub const STARTING_OWNER_ID: PlayerId = 1;
