@@ -1,7 +1,8 @@
 // Added in the mlhcorapi/Polyfish fork, 2026-12-20 (Polytopia-Bot plan 13, S1 and S2): state stamps, kept
 // decisions and shadow mode, so that a search can keep a state's legal list instead of rebuilding it.
 // Modified 2026-12-22 (Polytopia-Bot plan 13, S15): a kept list also keeps, per move simulated from it, the step's
-// path and the explored check's answer, so that simulating the same move from the same state again reads them.
+// path, the explored check's answer and whether capital vision and the monument check changed anything, so that
+// simulating the same move from the same state again reads them.
 //! Keeping a legal list between calls.
 //!
 //! [`Game::simulate`] builds the whole legal list to find the action it applies, and every legality check builds it
@@ -32,10 +33,11 @@
 //!
 //! **Move memos** (plan 13, S15). What a move's simulation computes from the state it starts from and the move alone
 //! is the same every time that move is simulated from that state, and a stamp names the state. So a kept list keeps,
-//! for each move simulated from it, two such answers: the path of the step's unit (the first path search the move
-//! makes, with its unit, start and target) and the explored check of rules v123 row E5 (whether the move changed the
-//! number of explorations). A later [`Game::simulate_kept`] of the same move from the same state reads them instead
-//! of searching the path again and walking the board twice. While shadow mode is on, every answer read from a memo is
+//! for each move simulated from it, such answers: the path of the step's unit (the first path search the move makes,
+//! with its unit, start and target), the explored check of rules v123 row E5 (whether the move changed the number of
+//! explorations), and whether capital vision and the monument check after the move changed anything. A later
+//! [`Game::simulate_kept`] of the same move from the same state reads them instead of searching the path again,
+//! walking the board twice, and making checks that it knows change nothing. While shadow mode is on, every answer read from a memo is
 //! computed again and compared, and a difference panics with a message that starts `shadow:`.
 
 use super::{ActionError, Game, TurnRotation};
@@ -151,8 +153,40 @@ struct KeptInner {
 struct MoveMemo {
     /// The move's first path search: its unit (owner and index), start and target, and the path the step takes.
     path: Option<(PathKey, Vec<i32>)>,
-    /// The explored check: whether the move changed the number of (tile, explorer) pairs.
-    explored: Option<bool>,
+    answers: MoveAnswers,
+}
+
+/// Plan 13, S15: the answers [`Game::simulate_generated_memo`] takes from a move memo, and leaves in it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct MoveAnswers {
+    /// The explored check of rules v123 row E5: whether the move changed the number of (tile, explorer) pairs.
+    pub(crate) explored: Option<bool>,
+    /// Whether capital vision explored anything after the move.
+    pub(crate) vision: Option<bool>,
+    /// Whether any player earned a monument after the move.
+    pub(crate) monuments: Option<bool>,
+}
+
+/// Plan 13, S15: runs `step` unless the memo knows that it changes nothing, and notes whether it changed anything. In
+/// shadow mode it always runs, and an answer that differs from the memo's panics.
+pub(crate) fn unless_known_noop(
+    known: &mut Option<bool>,
+    what: &str,
+    step: impl FnOnce() -> Option<UndoCallback>,
+) -> UndoCallback {
+    if *known == Some(false) && !shadow() {
+        return Box::new(|_| {});
+    }
+    let undo = step();
+    let changed = undo.is_some();
+    if shadow() {
+        assert!(
+            known.is_none_or(|k| k == changed),
+            "shadow: the memo says {what} changes {known:?}, the step says {changed}"
+        );
+    }
+    *known = Some(changed);
+    undo.unwrap_or_else(|| Box::new(|_| {}))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -231,6 +265,14 @@ impl KeptDecision {
     pub fn memo_counts(&self) -> (usize, usize) {
         let memos = self.inner.memos.lock().unwrap_or_else(|e| e.into_inner());
         (memos.len(), memos.iter().filter(|(_, m)| m.path.is_some()).count())
+    }
+
+    /// Plan 13, S15, for tests and telemetry: how many moves of this list hold a memo whose answer is "changed" for
+    /// the explored check, capital vision and the monument check, in that order.
+    pub fn memo_changes(&self) -> [usize; 3] {
+        let memos = self.inner.memos.lock().unwrap_or_else(|e| e.into_inner());
+        let count = |f: fn(&MoveAnswers) -> Option<bool>| memos.iter().filter(|(_, m)| f(&m.answers) == Some(true)).count();
+        [count(|a| a.explored), count(|a| a.vision), count(|a| a.monuments)]
     }
 
     /// Whether `game` is still the state this list was built from (its stamp is unchanged). Never for a list kept
@@ -330,7 +372,7 @@ impl Game {
             *slot.borrow_mut() = Some(PathSlot { known: memo.path.take(), asked: false, found: None });
         });
         let guard = SlotGuard;
-        let undo = self.simulate_generated_memo(selected.as_ref(), Some(rotation), &mut memo.explored);
+        let undo = self.simulate_generated_memo(selected.as_ref(), Some(rotation), &mut memo.answers);
         let slot = PATH_SLOT.with(|slot| slot.borrow_mut().take());
         drop(guard);
         let undo = undo.ok_or(ActionError::ExecutionFailed)?;

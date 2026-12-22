@@ -81,6 +81,7 @@ fn a_memo_gives_the_child_a_fresh_simulation_gives() {
 
 fn pass(games: std::ops::Range<usize>, at_least: usize) {
     let (mut repeats, mut steps, mut paths) = (0usize, 0usize, 0usize);
+    let mut changes = [0usize; 3];
     for g in games {
         let mut game = game(g);
         let mut rng = Rng(0xC2B2_AE3D_27D4_EB4F ^ (g as u64 + 1));
@@ -130,6 +131,9 @@ fn pass(games: std::ops::Range<usize>, at_least: usize) {
             let (memos, with_path) = kept.memo_counts();
             assert_eq!(memos, indices.len(), "game {g}: one memo per simulated move");
             paths += with_path;
+            for (total, n) in changes.iter_mut().zip(kept.memo_changes()) {
+                *total += n;
+            }
             // Walk on: a random move, End Turn one time in five.
             let step = if indices.is_empty() || (rng.below(5) == 0 && actions.contains(&Action::EndTurn)) {
                 Action::EndTurn
@@ -139,7 +143,7 @@ fn pass(games: std::ops::Range<usize>, at_least: usize) {
             let _ = game.play(&step);
         }
     }
-    eprintln!("repeated simulations {repeats}, of steps {steps}, memos with a path {paths}");
+    eprintln!("repeated simulations {repeats}, of steps {steps}, memos with a path {paths}, changes {changes:?}");
     assert!(repeats > at_least, "only {repeats} repeated simulations");
     assert!(steps > at_least / 2 && paths * 10 > steps * 9, "steps {steps}, memos with a path {paths}");
 }
