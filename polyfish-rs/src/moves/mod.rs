@@ -6,6 +6,8 @@
 // control from a table built once per search (`zoc_sources`), its open list is a heap; the reachable tiles are kept in a
 // dense array; neighbours are walked by plain loops (`any_neighbour`). The code before is kept for tests as
 // `compute_reachable_tiles_reference`, `compute_shortest_path_reference` and `is_adjacent_to_enemy_reference`.
+// Modified 2026-12-22 (Polytopia-Bot plan 13, S17): a unit's capture, attack and step guards and the harvest loop are
+// functions of their own, so that `one::matching_moves` runs the same code for one action.
 //! Move generation and move types
 //!
 //! This module contains the Move trait and all move type implementations.
@@ -16,6 +18,7 @@ pub mod build;
 pub mod capture;
 pub mod disband;
 pub mod harvest;
+pub(crate) mod one;
 pub mod recover;
 pub mod research;
 pub mod reward;
@@ -324,9 +327,7 @@ fn generate_unit_moves(state: &GameState, occupied: &OccupiedTiles, moves: &mut 
         // PER UNIT ORDER: captures, actions, attacks, steps
 
         // 1. Capture
-        if !unit.moved && !unit.attacked {
-            generate_capture_moves(state, unit, moves);
-        }
+        unit_captures(state, unit, moves);
         family_lap!(F_CAPTURES, moves);
 
         // 2. Actions (Promote, Disband, Recover, Ability skills)
@@ -335,17 +336,36 @@ fn generate_unit_moves(state: &GameState, occupied: &OccupiedTiles, moves: &mut 
         );
         family_lap!(F_UNIT_ACTIONS, moves);
 
-        // 3. Attack (Requires positive health)
-        if !unit.attacked && unit.health > 0.0 {
-            generate_attack_moves(state, unit, unit.coords.idx, occupied, moves);
-        }
+        // 3. Attack
+        unit_attacks(state, unit, occupied, moves);
         family_lap!(F_ATTACKS, moves);
 
-        // 4. Steps (Escape units will have moved=false after attacking, so this covers them)
-        if !unit.moved {
-            generate_step_moves(state, unit, occupied, moves);
-        }
+        // 4. Steps
+        unit_steps(state, unit, occupied, moves);
         family_lap!(F_STEPS, moves);
+    }
+}
+
+// The guards of a unit's captures, attacks and steps, shared by the whole list above and `one::matching_moves`
+// (Polytopia-Bot plan 13, S17).
+
+fn unit_captures(state: &GameState, unit: &UnitState, moves: &mut Vec<Box<dyn Move>>) {
+    if !unit.moved && !unit.attacked {
+        generate_capture_moves(state, unit, moves);
+    }
+}
+
+/// Attacks require positive health.
+fn unit_attacks(state: &GameState, unit: &UnitState, occupied: &OccupiedTiles, moves: &mut Vec<Box<dyn Move>>) {
+    if !unit.attacked && unit.health > 0.0 {
+        generate_attack_moves(state, unit, unit.coords.idx, occupied, moves);
+    }
+}
+
+/// Escape units will have moved=false after attacking, so this covers them.
+fn unit_steps(state: &GameState, unit: &UnitState, occupied: &OccupiedTiles, moves: &mut Vec<Box<dyn Move>>) {
+    if !unit.moved {
+        generate_step_moves(state, unit, occupied, moves);
     }
 }
 
@@ -396,8 +416,8 @@ fn generate_capture_moves(state: &GameState, unit: &UnitState, moves: &mut Vec<B
     }
 }
 
-/// Generate economy moves
-fn generate_econ_moves(state: &GameState, occupied: &OccupiedTiles, moves: &mut Vec<Box<dyn Move>>) {
+/// Generate harvest moves
+fn generate_harvest_moves(state: &GameState, occupied: &OccupiedTiles, moves: &mut Vec<Box<dyn Move>>) {
     let pov_id = state.settings.current_player_turn_id;
 
     // Get current player's tribe
@@ -441,6 +461,11 @@ fn generate_econ_moves(state: &GameState, occupied: &OccupiedTiles, moves: &mut 
             }
         }
     }
+}
+
+/// Generate economy moves
+fn generate_econ_moves(state: &GameState, occupied: &OccupiedTiles, moves: &mut Vec<Box<dyn Move>>) {
+    generate_harvest_moves(state, occupied, moves);
 
     // Generate research moves
     crate::moves::research::generate_research_moves(state, moves);

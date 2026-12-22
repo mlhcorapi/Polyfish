@@ -32,7 +32,7 @@ mod decision;
 mod explored;
 mod kept;
 pub use decision::{Action, ActionError, Decision, TurnRotation};
-pub use kept::{KeptDecision, StateStamp, set_shadow, shadow};
+pub use kept::{KeptDecision, KeptMove, StateStamp, set_shadow, shadow};
 pub(crate) use kept::step_path;
 use kept::{MoveAnswers, unless_known_noop};
 

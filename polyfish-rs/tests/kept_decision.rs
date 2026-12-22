@@ -222,8 +222,9 @@ fn default_states_are_unnamed_until_the_engine_names_them() {
     assert_eq!(raw.stamp(), named, "a named state keeps its name");
     let kept = raw.kept_decision();
     assert!(kept.is_current(&raw));
+    let first = polyfish::Action::from_move(kept.moves()[0].as_ref()).unwrap();
     let _undo = raw.simulate_kept(&kept, 0, TurnRotation::SamePlayer).unwrap();
-    assert_eq!(raw.stamp(), named.child(0, TurnRotation::SamePlayer));
+    assert_eq!(raw.stamp(), named.child(&first, TurnRotation::SamePlayer));
     // `decision` names an unnamed state before its children take path stamps.
     let mut raw = Game::new();
     raw.state = game.state.clone();
