@@ -1,5 +1,7 @@
 // Added in the mlhcorapi/Polyfish fork, 2026-12-20 (Polytopia-Bot plan 13, S1 and S2): state stamps, kept
 // decisions and shadow mode, so that a search can keep a state's legal list instead of rebuilding it.
+// Modified 2026-12-22 (Polytopia-Bot plan 13, S15): a kept list also keeps, per move simulated from it, the step's
+// path and the explored check's answer, so that simulating the same move from the same state again reads them.
 //! Keeping a legal list between calls.
 //!
 //! [`Game::simulate`] builds the whole legal list to find the action it applies, and every legality check builds it
@@ -27,11 +29,21 @@
 //! [`Game::simulate_kept`] also builds the list in full and compares it with the kept one, move for move and in order,
 //! and panics with a message that starts `shadow:` at the first difference. It costs at least a full build per call,
 //! so it is for tests and gates, not for counted runs.
+//!
+//! **Move memos** (plan 13, S15). What a move's simulation computes from the state it starts from and the move alone
+//! is the same every time that move is simulated from that state, and a stamp names the state. So a kept list keeps,
+//! for each move simulated from it, two such answers: the path of the step's unit (the first path search the move
+//! makes, with its unit, start and target) and the explored check of rules v123 row E5 (whether the move changed the
+//! number of explorations). A later [`Game::simulate_kept`] of the same move from the same state reads them instead
+//! of searching the path again and walking the board twice. While shadow mode is on, every answer read from a memo is
+//! computed again and compared, and a difference panics with a message that starts `shadow:`.
 
 use super::{ActionError, Game, TurnRotation};
 use crate::actions::UndoCallback;
 use crate::moves::Move;
-use std::sync::Arc;
+use crate::states::{GameState, PlayerId, UnitState};
+use std::cell::RefCell;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// The content name of a game state for this process (see the module documentation).
@@ -129,6 +141,77 @@ pub struct KeptDecision {
 struct KeptInner {
     stamp: StateStamp,
     moves: Vec<Box<dyn Move>>,
+    /// The memos of the moves simulated from this list, by index (plan 13, S15). Few moves of a list are simulated,
+    /// so a short list searched in order.
+    memos: Mutex<Vec<(u32, MoveMemo)>>,
+}
+
+/// Plan 13, S15: what simulating one move from one state computed that depends only on that state and the move.
+#[derive(Clone, Default)]
+struct MoveMemo {
+    /// The move's first path search: its unit (owner and index), start and target, and the path the step takes.
+    path: Option<(PathKey, Vec<i32>)>,
+    /// The explored check: whether the move changed the number of (tile, explorer) pairs.
+    explored: Option<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PathKey {
+    owner: PlayerId,
+    unit: usize,
+    from: i32,
+    to: i32,
+}
+
+/// The path memo of the move being simulated by [`Game::simulate_kept`] on this thread: what the memo held, whether
+/// the move has asked for its first path, and the path it found.
+struct PathSlot {
+    known: Option<(PathKey, Vec<i32>)>,
+    asked: bool,
+    found: Option<(PathKey, Vec<i32>)>,
+}
+
+thread_local! {
+    static PATH_SLOT: RefCell<Option<PathSlot>> = const { RefCell::new(None) };
+}
+
+/// Clears this thread's path slot when the simulation ends, a panic included.
+struct SlotGuard;
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        PATH_SLOT.with(|slot| slot.borrow_mut().take());
+    }
+}
+
+/// The path a commanded step of `unit` (the `unit_idx`-th unit of its owner) to `target` takes:
+/// [`crate::moves::compute_shortest_path`], or the target alone where it finds none. The first such search of a move
+/// simulated by [`Game::simulate_kept`] reads the move's memo when it holds the same unit, start and target, and
+/// fills it otherwise (plan 13, S15).
+pub(crate) fn step_path(state: &GameState, unit: &UnitState, unit_idx: usize, target: i32) -> Vec<i32> {
+    let search = || crate::moves::compute_shortest_path(state, unit, target).unwrap_or_else(|| vec![target]);
+    PATH_SLOT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(slot) = slot.as_mut().filter(|s| !s.asked) else {
+            return search();
+        };
+        slot.asked = true;
+        let key = PathKey { owner: unit.owner, unit: unit_idx, from: unit.coords.idx, to: target };
+        if let Some((_, path)) = slot.known.take_if(|(known, _)| *known == key) {
+            if shadow() {
+                let fresh = search();
+                assert!(
+                    fresh == path,
+                    "shadow: the memo's path {path:?} of the unit at {} to {target} differs from a fresh search's {fresh:?}",
+                    key.from
+                );
+            }
+            return path;
+        }
+        let path = search();
+        slot.found = Some((key, path.clone()));
+        path
+    })
 }
 
 impl KeptDecision {
@@ -140,6 +223,13 @@ impl KeptDecision {
     /// The stamp of the state the list was built from.
     pub fn stamp(&self) -> StateStamp {
         self.inner.stamp
+    }
+
+    /// Plan 13, S15, for tests and telemetry: how many moves of this list hold a memo, and how many of those hold a
+    /// path.
+    pub fn memo_counts(&self) -> (usize, usize) {
+        let memos = self.inner.memos.lock().unwrap_or_else(|e| e.into_inner());
+        (memos.len(), memos.iter().filter(|(_, m)| m.path.is_some()).count())
     }
 
     /// Whether `game` is still the state this list was built from (its stamp is unchanged). Never for a list kept
@@ -200,6 +290,7 @@ impl Game {
             inner: Arc::new(KeptInner {
                 stamp: self.state._stamp,
                 moves: self.decision_moves(),
+                memos: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -225,10 +316,34 @@ impl Game {
             }
         }
         let selected = kept.moves().get(index).ok_or(ActionError::IllegalAction)?;
-        let undo = self
-            .simulate_generated_with_rotation(selected.as_ref(), Some(rotation))
-            .ok_or(ActionError::ExecutionFailed)?;
+        // Plan 13, S15: the move's memo, if it was simulated from this state before.
+        let key = index as u32;
+        let memo = {
+            let memos = kept.inner.memos.lock().unwrap_or_else(|e| e.into_inner());
+            memos.iter().find(|(i, _)| *i == key).map(|(_, m)| m.clone())
+        };
+        let had_memo = memo.is_some();
+        let mut memo = memo.unwrap_or_default();
+        let known_path = memo.path.is_some();
+        PATH_SLOT.with(|slot| {
+            *slot.borrow_mut() = Some(PathSlot { known: memo.path.take(), asked: false, found: None });
+        });
+        let guard = SlotGuard;
+        let undo = self.simulate_generated_memo(selected.as_ref(), Some(rotation), &mut memo.explored);
+        let slot = PATH_SLOT.with(|slot| slot.borrow_mut().take());
+        drop(guard);
+        let undo = undo.ok_or(ActionError::ExecutionFailed)?;
         self.state._stamp = kept.stamp().child(index, rotation);
+        // Keep what this simulation found that the memo did not hold.
+        let found = slot.and_then(|s| s.found);
+        if !had_memo || (!known_path && found.is_some()) {
+            memo.path = found;
+            let mut memos = kept.inner.memos.lock().unwrap_or_else(|e| e.into_inner());
+            match memos.iter_mut().find(|(i, _)| *i == key) {
+                Some((_, m)) => *m = memo,
+                None => memos.push((key, memo)),
+            }
+        }
         Ok(undo)
     }
 }

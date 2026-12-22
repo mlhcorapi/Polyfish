@@ -5,6 +5,8 @@
 // state.
 // Modified 2026-12-21 (Polytopia-Bot plan 13, S11): the explored check of rules v123 row E5 compares explorer masks
 // before counting them (`game/explored.rs`).
+// Modified 2026-12-22 (Polytopia-Bot plan 13, S15): `simulate_generated_memo` takes the explored check's answer from a
+// kept move's memo when it holds one, and gives it back when it does not (`game/kept.rs`).
 //! Main Game struct
 //!
 //! This is the primary interface for running the Polytopia simulation.
@@ -30,6 +32,7 @@ mod explored;
 mod kept;
 pub use decision::{Action, ActionError, Decision, TurnRotation};
 pub use kept::{KeptDecision, StateStamp, set_shadow, shadow};
+pub(crate) use kept::step_path;
 
 /// Starting owner ID (first player)
 pub const STARTING_OWNER_ID: PlayerId = 1;
@@ -478,6 +481,19 @@ impl Game {
         game_move: &dyn Move,
         rotation: Option<TurnRotation>,
     ) -> Option<UndoCallback> {
+        self.simulate_generated_memo(game_move, rotation, &mut None)
+    }
+
+    /// `simulate_generated_with_rotation`, with the explored check's answer (rules v123 row E5) for this move from
+    /// this state: when `explored` holds it, the check is not made (in shadow mode it is, and compared); when it is
+    /// `None`, the check is made and its answer left there (plan 13, S15). Moves that end the turn or resign make no
+    /// such check and leave it as it is.
+    pub(super) fn simulate_generated_memo(
+        &mut self,
+        game_move: &dyn Move,
+        rotation: Option<TurnRotation>,
+        explored: &mut Option<bool>,
+    ) -> Option<UndoCallback> {
         #[cfg(feature = "op-counters")]
         let _span = crate::op_counters::span(crate::op_counters::SIMULATE);
         if self.state.settings._game_over {
@@ -490,7 +506,6 @@ impl Game {
         // NOTE: We deliberately do NOT set _are_you_sure = true here
         // This prevents exploration during MCTS simulations
         let mover = self.state.settings.current_player_turn_id;
-        let explored_before = explored::ExploredBefore::take(&self.state); // plan 13, S11
 
         let undo = if game_move.move_type() == MoveType::EndTurn {
             SIM_END_TURN_EDGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -542,6 +557,10 @@ impl Game {
                 s._stamp = StateStamp::fresh(); // plan 13: an undone state gets a new name
             }) as UndoCallback
         } else {
+            // Plan 13, S11; S15: the explorers before the move, unless the memo knows the check's answer (in shadow
+            // mode, always, to compare).
+            let explored_before =
+                (explored.is_none() || kept::shadow()).then(|| explored::ExploredBefore::take(&self.state));
             let result = game_move.execute(&mut self.state, MoveExecution::INTERNAL);
             if let Err(e) = result {
                 eprintln!("Error executing simulated move: {}", e);
@@ -554,7 +573,20 @@ impl Game {
             // Rules v123 (plan 11, row V7): Diplomacy's capital vision (score credit only in a simulation).
             let vision_undo = actions::discovery::capital_vision(&mut self.state);
             // Rules v123 (plan 11, row E5): an action that explored updates the routes and the mover's connections.
-            let connect_undo = if explored_before.changed(&self.state) {
+            let changed = match (explored_before, *explored) {
+                (Some(before), known) => {
+                    let changed = before.changed(&self.state);
+                    assert!(
+                        known.is_none_or(|k| k == changed),
+                        "shadow: the memo's explored check {known:?} differs from the check's {changed}"
+                    );
+                    *explored = Some(changed);
+                    changed
+                }
+                (None, Some(known)) => known,
+                (None, None) => unreachable!("the check is made when the memo has no answer"),
+            };
+            let connect_undo = if changed {
                 actions::connection::update_capital_connections(&mut self.state, mover)
             } else {
                 actions::noop_undo()
