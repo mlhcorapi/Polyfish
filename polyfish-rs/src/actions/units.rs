@@ -2,6 +2,7 @@
 // a sorted vector, not a SipHash set.
 // Modified 2026-12-22 (Polytopia-Bot plan 13, S15): a commanded step asks `game::step_path` for its path, which reads a
 // kept move's memo.
+// Modified 2026-12-22 (Polytopia-Bot plan 13, S16): the revealed tiles' vector is sized once.
 //! Unit-specific action functions
 //!
 //! These are the core actions for manipulating units in the game.
@@ -565,13 +566,12 @@ pub fn step_unit_as(
             // mlhcorapi fork (Polytopia-Bot plan 13, S10): the tiles in a vector, sorted and deduplicated, in place
             // of a SipHash set: the same tiles, in ascending order (the set's order varied between runs, and
             // `discover_tiles` does not depend on it).
-            let mut all_revealed: Vec<i32> = Vec::new();
+            // Plan 13, S16: sized once for the largest square (range 2: 25 tiles a step), and the path walked
+            // without a copy; the same tiles, sorted and deduplicated below.
+            let mut all_revealed: Vec<i32> = Vec::with_capacity((1 + path.len()) * 25);
 
             // Include starting position and all intermediate/final steps
-            let mut full_path = vec![old_tile_idx];
-            full_path.extend(path.iter().copied());
-
-            for &path_idx in &full_path {
+            for path_idx in std::iter::once(old_tile_idx).chain(path.iter().copied()) {
                 let range = if has_skill(unit.unit_type, SkillType::Scout)
                     || state.tiles.get(&path_idx).map_or(false, |t| {
                         t.terrain_type == crate::types::TerrainType::Mountain
