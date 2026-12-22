@@ -1,7 +1,8 @@
 // Added in the mlhcorapi/Polyfish fork, 2026-12-22 (Polytopia-Bot plan 13, S15): move memos of kept lists.
 //! Simulating a move from a kept list a second time reads the path and the explored check that the first time kept;
-//! the child is the child a fresh simulation reaches, field for field, and undoing it restores the state. Shadow mode
-//! stays off here, so the memos' answers are used, not recomputed (the kept-decision tests run with it on).
+//! the child is the child a fresh simulation reaches, field for field, and undoing it restores the state. A first pass
+//! runs with shadow mode off, so the memos' answers are used as they are; a second with it on, which compares every
+//! answer used with a fresh computation.
 
 use polyfish::research::{self, MatchConfig, Opponent};
 use polyfish::types::MapType;
@@ -66,11 +67,21 @@ fn json(game: &Game) -> serde_json::Value {
     serde_json::to_value(&game.state).unwrap()
 }
 
+/// Without shadow mode the memos' answers are used as they are; with it, each answer used is also compared with a
+/// fresh computation (a panic that starts `shadow:`). The two passes run one after the other: shadow mode is
+/// process-wide.
 #[test]
 fn a_memo_gives_the_child_a_fresh_simulation_gives() {
     polyfish::game::set_shadow(false);
+    pass(0..24, 20_000);
+    polyfish::game::set_shadow(true);
+    pass(24..32, 5_000);
+    polyfish::game::set_shadow(false);
+}
+
+fn pass(games: std::ops::Range<usize>, at_least: usize) {
     let (mut repeats, mut steps, mut paths) = (0usize, 0usize, 0usize);
-    for g in 0..24 {
+    for g in games {
         let mut game = game(g);
         let mut rng = Rng(0xC2B2_AE3D_27D4_EB4F ^ (g as u64 + 1));
         for _ply in 0..120 {
@@ -129,6 +140,6 @@ fn a_memo_gives_the_child_a_fresh_simulation_gives() {
         }
     }
     eprintln!("repeated simulations {repeats}, of steps {steps}, memos with a path {paths}");
-    assert!(repeats > 20_000, "only {repeats} repeated simulations");
-    assert!(steps > 10_000 && paths * 10 > steps * 9, "steps {steps}, memos with a path {paths}");
+    assert!(repeats > at_least, "only {repeats} repeated simulations");
+    assert!(steps > at_least / 2 && paths * 10 > steps * 9, "steps {steps}, memos with a path {paths}");
 }

@@ -198,6 +198,7 @@ pub(crate) fn step_path(state: &GameState, unit: &UnitState, unit_idx: usize, ta
         slot.asked = true;
         let key = PathKey { owner: unit.owner, unit: unit_idx, from: unit.coords.idx, to: target };
         if let Some((_, path)) = slot.known.take_if(|(known, _)| *known == key) {
+            // In shadow mode, the path used is compared with a fresh search's.
             if shadow() {
                 let fresh = search();
                 assert!(

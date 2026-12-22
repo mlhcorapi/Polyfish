@@ -573,19 +573,19 @@ impl Game {
             // Rules v123 (plan 11, row V7): Diplomacy's capital vision (score credit only in a simulation).
             let vision_undo = actions::discovery::capital_vision(&mut self.state);
             // Rules v123 (plan 11, row E5): an action that explored updates the routes and the mover's connections.
-            let changed = match (explored_before, *explored) {
-                (Some(before), known) => {
-                    let changed = before.changed(&self.state);
-                    assert!(
-                        known.is_none_or(|k| k == changed),
-                        "shadow: the memo's explored check {known:?} differs from the check's {changed}"
-                    );
-                    *explored = Some(changed);
-                    changed
-                }
-                (None, Some(known)) => known,
-                (None, None) => unreachable!("the check is made when the memo has no answer"),
+            let checked = explored_before.map(|before| before.changed(&self.state));
+            let changed = match *explored {
+                Some(known) => known,
+                None => checked.expect("the check is made when the memo has no answer"),
             };
+            if let Some(checked) = checked {
+                // In shadow mode, the answer used is compared with the check's.
+                assert!(
+                    checked == changed,
+                    "shadow: the memo's explored check {changed} differs from the check's {checked}"
+                );
+                *explored = Some(checked);
+            }
             let connect_undo = if changed {
                 actions::connection::update_capital_connections(&mut self.state, mover)
             } else {
