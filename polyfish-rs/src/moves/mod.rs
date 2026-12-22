@@ -8,6 +8,9 @@
 // `compute_reachable_tiles_reference`, `compute_shortest_path_reference` and `is_adjacent_to_enemy_reference`.
 // Modified 2026-12-22 (Polytopia-Bot plan 13, S17): a unit's capture, attack and step guards and the harvest loop are
 // functions of their own, so that `one::matching_moves` runs the same code for one action.
+// Modified 2026-12-22 (Polytopia-Bot plan 13, S21 and S22): a step to a neighbouring tile is its own path where no detour
+// can be cheaper (`direct_step_is_the_path`), and one step's legality is read from its tile where that settles it
+// (`steps_to`). The oracles are the reference searches above.
 //! Move generation and move types
 //!
 //! This module contains the Move trait and all move type implementations.
