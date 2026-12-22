@@ -879,6 +879,9 @@ pub fn compute_shortest_path(
     let aquatic = settings.skills.contains(&SkillType::Float);
     let fly = settings.skills.contains(&SkillType::Fly);
     let rules = StepRules::of(state, unit, aquatic, fly);
+    if direct_step_is_the_path(state, unit, &rules, target_idx, max_cost) {
+        return Some(vec![target_idx]);
+    }
     // One allocation for the kept answers and the zone-of-control sources, one for the costs and the links.
     let mut flags = vec![0u8; 4 * n];
     let (steppable, rest) = flags.split_at_mut(n);
@@ -970,6 +973,38 @@ pub fn compute_shortest_path(
         }
     }
     compute_shortest_path_dijkstra(state, unit, target_idx)
+}
+
+/// Polytopia-Bot plan 13, S21: whether the search would answer with the single step from the unit's tile to `target`, a
+/// tile next to it. The search's costs say when, without running it: a step costs 5, 9, 10 or 1000, and what a step onto
+/// a tile costs depends on the tile it leaves only through a road edge (5). So when the direct step is open and
+/// - costs at most 10, no detour is cheaper (it takes two steps, 10 or more), and a path is replaced only by a cheaper
+///   one; or
+/// - costs 1000 onto a tile that ends no road edge, every way in costs 1000, so every detour costs more. The search
+///   then pops every cheaper entry first, so this is asked only where those stay under its limit of 1000 pops: a unit
+///   that moves two tiles or fewer queues tiles at most 4 away (81), each at most once from each neighbour (8), since
+///   a tile's cost only falls and the straight-line distance never overstates what is left.
+fn direct_step_is_the_path(state: &GameState, unit: &UnitState, rules: &StepRules, target: i32, max_cost: i32) -> bool {
+    let size = state.settings.size;
+    let source = unit.coords.idx;
+    let next_to = (target % size - source % size).abs() <= 1 && (target / size - source / size).abs() <= 1;
+    if !next_to
+        || max_cost <= 0
+        || !is_steppable(state, unit, target, false, None)
+        || bridge_blocks(state, unit, source, target)
+    {
+        return false;
+    }
+    let cost = path_step_cost_with(
+        state,
+        unit,
+        rules,
+        source,
+        target,
+        &mut |i| is_adjacent_to_enemy(state, i, unit.owner, None),
+        &mut |i| is_roadpath_and_usable(state, unit, i),
+    );
+    cost <= 10 || (max_cost <= 20 && !is_roadpath_and_usable(state, unit, target))
 }
 
 /// Polytopia-Bot plan 13, S3: an entry of `compute_shortest_path`'s open list, ordered so that a `BinaryHeap` pops the
@@ -2013,6 +2048,139 @@ mod memo_tests {
         }
         eprintln!("step_rules: {pairs} tile pairs, {differ_by_rule} where another unit's rules give another cost");
         assert!(pairs > 100_000 && differ_by_rule > 1000);
+    }
+
+    /// S21: where the direct step to a neighbouring tile is taken for the path without a search
+    /// ([`direct_step_is_the_path`]), the reference search answers with that step; elsewhere the search answers as
+    /// before. Every unit type, moved to a tile next to an enemy and to two random ones, on boards of random games as
+    /// they are; with every tile explored, every technology and roads on half the land; with Polarism, a third of the
+    /// land flooded and frozen roads besides; and with roads and bridges but no added technology.
+    #[test]
+    fn direct_steps_answer_as_the_reference() {
+        use strum::IntoEnumIterator;
+        let maps = [MapType::Drylands, MapType::Lakes, MapType::Archipelago, MapType::Continents];
+        let tribes = [TribeType::Bardur, TribeType::Polaris, TribeType::Aquarion, TribeType::Cymanti, TribeType::Kickoo];
+        let mut x: u64 = 0xD1B5_4A32_D192_ED03;
+        let mut next = move || {
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+        // Neighbouring targets answered directly at a cost of at most 10 and at 1000, answered by the search with
+        // another path than the direct step, and unreachable.
+        let (mut cheap, mut dear, mut around, mut none, mut searched) = (0usize, 0usize, 0usize, 0usize, 0usize);
+        for g in 0..5usize {
+            let mut game = research::new_match_on(
+                MapSize::Tiny,
+                maps[g % maps.len()],
+                [tribes[g % tribes.len()], tribes[(g + 2) % tribes.len()]],
+                985_001 + g as i64,
+                MatchConfig::new(Opponent::Human, 2),
+            );
+            for ply in 0..90 {
+                if game.is_game_over() {
+                    break;
+                }
+                if ply % 15 == 14 {
+                    for (roads, changed, bridges) in
+                        [(false, false, false), (true, false, false), (true, true, false), (true, false, true)]
+                    {
+                        let mut state = game.state.clone();
+                        let players: Vec<PlayerId> = state.tribes.keys().copied().collect();
+                        for (index, tile) in state.tiles.iter_mut() {
+                            if roads {
+                                tile.explorers.extend(players.iter().copied());
+                            }
+                            if roads && (index / 2 + index) % 2 == 0 && !tile.is_water_terrain() {
+                                tile.has_road = true;
+                            }
+                            if changed && index % 3 == 0 && !tile.is_water_terrain() {
+                                tile.effects.insert(TileEffect::Flooded);
+                            }
+                            if changed && index % 5 == 1 {
+                                tile.terrain_type = TerrainType::Ice;
+                                tile.has_road = true;
+                            }
+                        }
+                        // Bridges over every water tile between two land tiles, before the technology for boats, which
+                        // opens them from every side.
+                        if bridges {
+                            let water: Vec<i32> = state
+                                .tiles
+                                .iter()
+                                .filter(|(_, t)| t.terrain_type == TerrainType::Water)
+                                .map(|(&i, _)| i)
+                                .filter(|&i| build::bridge_span(&state, i) != 0)
+                                .collect();
+                            for index in water {
+                                let bridge = StructureState { structure_type: StructureType::Bridge, level: 1, founded: 0 };
+                                state.structures.insert(index, Some(bridge));
+                            }
+                        }
+                        // Every technology (Polarism only on the changed boards), so that most terrain is open.
+                        if roads && !bridges {
+                            for tribe in state.tribes.values_mut() {
+                                for tech_type in TechnologyType::iter() {
+                                    if tech_type != TechnologyType::Polarism || changed {
+                                        let known = TechnologyState { tech_type, discovered: true, discovered_turn: 0 };
+                                        tribe.tech_vanilla.push(known);
+                                    }
+                                }
+                            }
+                        }
+                        let state = &state;
+                        let mover = state.settings.current_player_turn_id;
+                        let Some(first) = state.tribes.get(&mover).and_then(|t| t.units.first()) else { continue };
+                        let size = state.settings.size;
+                        let near: Vec<i32> =
+                            (0..size * size).filter(|&i| is_adjacent_to_enemy_reference(state, i, mover)).collect();
+                        for unit_type in UnitType::iter() {
+                            let mut sources = vec![(next() % (size * size) as u64) as i32; 1];
+                            sources.push((next() % (size * size) as u64) as i32);
+                            if !near.is_empty() {
+                                sources.push(near[(next() as usize) % near.len()]);
+                            }
+                            for source in sources {
+                                let mut unit = first.clone();
+                                unit.unit_type = unit_type;
+                                unit.coords = crate::Coords::from_index(source, size);
+                                let settings = get_unit_setting(unit.unit_type);
+                                let aquatic = settings.skills.contains(&SkillType::Float);
+                                let fly = settings.skills.contains(&SkillType::Fly);
+                                let rules = StepRules::of(state, &unit, aquatic, fly);
+                                let max_cost = crate::functions::get_unit_movement(state, &unit) * 10;
+                                for target in adjacent_indices(size, source, 1) {
+                                    let new = compute_shortest_path(state, &unit, target);
+                                    let old = compute_shortest_path_reference(state, &unit, target);
+                                    assert_eq!(new, old, "game {g} ply {ply}: {unit_type:?} {source}->{target}");
+                                    if direct_step_is_the_path(state, &unit, &rules, target, max_cost) {
+                                        if path_step_cost(state, &unit, aquatic, fly, source, target) <= 10 {
+                                            cheap += 1;
+                                        } else {
+                                            dear += 1;
+                                        }
+                                    } else {
+                                        searched += 1;
+                                        around += usize::from(old.as_ref().is_some_and(|p| p.len() > 1));
+                                        none += usize::from(old.is_none());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let actions: Vec<Action> =
+                    game.legal_actions().into_iter().filter(|a| *a != Action::Resign).collect();
+                let action = actions[(next() as usize) % actions.len()].clone();
+                let _ = game.play(&action).expect("a legal action");
+            }
+        }
+        eprintln!(
+            "direct_steps: {cheap} direct at a cost of at most 10, {dear} direct at 1000, {searched} searched \
+             ({around} of them around another tile, {none} without a path)"
+        );
+        assert!(cheap > 10_000 && dear > 5_000 && around > 50 && none > 1000);
     }
 
     /// Before every action of random games, for every unit on the board: the reachable tiles and their costs (bit for
