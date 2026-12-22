@@ -32,6 +32,6 @@ pub mod types;
 pub mod version_sync;
 
 pub use coords::Coords;
-pub use game::{Action, ActionError, Decision, Game, KeptDecision, KeptMove, StateStamp, TurnRotation};
+pub use game::{Action, ActionError, Decision, Game, KeptDecision, KeptMove, StateStamp, Trial, TurnRotation};
 pub use states::*;
 pub use types::*;

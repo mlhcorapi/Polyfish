@@ -2,6 +2,7 @@
 // decisions and shadow mode, so that a search can keep a state's legal list instead of rebuilding it.
 // Modified 2026-12-22 (Polytopia-Bot plan 13, S17): `KeptMove`, one action's legality and move without the list; a
 // child's stamp names the move by its action, not by its index, so both ways reach the same stamp.
+// Modified 2026-12-22 (Polytopia-Bot plan 13, S26): `Trial`, a simulation taken back with the state's own name.
 //! Keeping a legal list between calls.
 //!
 //! [`Game::simulate`] builds the whole legal list to find the action it applies, and every legality check builds it
@@ -30,6 +31,13 @@
 //! and the move it names, from the generators of its kind alone (`moves::one`). [`Game::simulate_kept_move`] applies it,
 //! with the same child, stamp included, as simulating it from the list.
 //!
+//! **Trials** (plan 13, S26). A search that scores every action of a state one ply deep needs each child only until it is
+//! scored. On one copy of the state, [`Game::try_kept`] simulates a move of the kept list and [`Game::take_back`] undoes
+//! it and gives the copy the state's stamp back, so that the same list serves the next move without another copy. An
+//! undo restores every value, but a building or resource it puts back goes to the end of its map: `take_back` puts such
+//! a map's order right from the state itself, so that nothing can depend on what was tried before. An undo made any
+//! other way still draws a fresh stamp. In shadow mode the copy is compared with the state, field for field.
+//!
 //! **Shadow mode** (after polybots-engine's `shadow`): a process-wide switch, off by default. While it is on, every
 //! [`Game::simulate_kept`] also builds the list in full and compares it with the kept one, move for move and in order,
 //! and panics with a message that starts `shadow:` at the first difference. Every [`Game::kept_move`] is compared with
@@ -39,6 +47,7 @@
 use super::{Action, ActionError, Game, TurnRotation};
 use crate::actions::UndoCallback;
 use crate::moves::Move;
+use crate::states::GameState;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -197,6 +206,21 @@ pub struct KeptMove {
     moves: Vec<Box<dyn Move>>,
 }
 
+/// A simulation made to be taken back ([`Game::try_kept`], [`Game::take_back`]; plan 13, S26).
+#[must_use = "the state stays the child until the trial is taken back"]
+pub struct Trial {
+    undo: UndoCallback,
+    parent: StateStamp,
+    child: StateStamp,
+}
+
+impl Trial {
+    /// The stamp of the state it was made from, which taking it back restores.
+    pub fn parent(&self) -> StateStamp {
+        self.parent
+    }
+}
+
 impl KeptMove {
     /// Whether the action is in the legal list.
     pub fn is_legal(&self) -> bool {
@@ -306,6 +330,46 @@ impl Game {
         self.simulate_named(selected.as_ref(), kept.stamp(), rotation)
     }
 
+    /// [`Game::simulate_kept`], to be taken back with [`Game::take_back`] (plan 13, S26). The child is the same, stamp
+    /// included; a refusal leaves the state as [`Game::simulate_kept`] leaves it.
+    pub fn try_kept(
+        &mut self,
+        kept: &KeptDecision,
+        index: usize,
+        rotation: TurnRotation,
+    ) -> Result<Trial, ActionError> {
+        let undo = self.simulate_kept(kept, index, rotation)?;
+        Ok(Trial { undo, parent: kept.stamp(), child: self.state._stamp })
+    }
+
+    /// Undoes `trial`, the last change made to this state, which then equals `original`, the state it is a copy of:
+    /// every value (a simulation's undo restores them), the order of every map, and the stamp, so that lists kept from
+    /// `original` are current again. Refuses with [`ActionError::StaleDecision`], and changes nothing, when this state is
+    /// not the one the trial left or `original` is not the one it started from.
+    ///
+    /// # Panics
+    /// In shadow mode, when the state does not equal `original`.
+    pub fn take_back(&mut self, trial: Trial, original: &Game) -> Result<(), ActionError> {
+        if self.state._stamp != trial.child || original.state._stamp != trial.parent {
+            return Err(ActionError::StaleDecision);
+        }
+        (trial.undo)(&mut self.state);
+        self.state._stamp = trial.parent;
+        // What an undo puts back into these two maps goes to their end.
+        if !self.state.structures.keys().eq(original.state.structures.keys()) {
+            self.state.structures.clone_from(&original.state.structures);
+        }
+        if !self.state.resources.keys().eq(original.state.resources.keys()) {
+            self.state.resources.clone_from(&original.state.resources);
+        }
+        if shadow()
+            && let Some(field) = difference(&original.state, &self.state)
+        {
+            panic!("shadow: a trial taken back left another state ({field})");
+        }
+        Ok(())
+    }
+
     /// Whether `action` is legal in this state, and the move it names, without building the list (plan 13, S17): what
     /// [`Game::kept_decision`]'s list says of it. Like a kept list, it is current while the state's stamp is unchanged.
     ///
@@ -377,6 +441,31 @@ impl Game {
         self.state._stamp = parent.child(&action, rotation);
         Ok(undo)
     }
+}
+
+/// The first difference between two states: the serialized text (every field, and the order of every list and map),
+/// then the fields it leaves out, except the stamp. An empty set of tiles credited in a simulation equals none.
+fn difference(a: &GameState, b: &GameState) -> Option<&'static str> {
+    let text = |s: &GameState| serde_json::to_string(s).expect("a game state serializes");
+    if text(a) != text(b) {
+        return Some("a serialized field");
+    }
+    let credited = |s: &GameState| {
+        let sets = s.settings._sim_explored.iter().filter(|(_, tiles)| !tiles.is_empty());
+        let mut all: Vec<(i32, Vec<i32>)> = sets.map(|(id, tiles)| (*id, tiles.iter().copied().collect())).collect();
+        all.iter_mut().for_each(|(_, tiles)| tiles.sort_unstable());
+        all.sort_unstable();
+        all
+    };
+    if credited(a) != credited(b) {
+        return Some("settings._sim_explored");
+    }
+    let hidden = |s: &GameState| s.tiles.values().map(|t| t._settlement_hidden_ruler).collect::<Vec<_>>();
+    let frozen = |s: &GameState| s._settlement_frozen.as_ref().map(Arc::as_ptr);
+    if a._settlement_view != b._settlement_view || frozen(a) != frozen(b) || hidden(a) != hidden(b) {
+        return Some("the settlement view");
+    }
+    None
 }
 
 #[cfg(test)]
