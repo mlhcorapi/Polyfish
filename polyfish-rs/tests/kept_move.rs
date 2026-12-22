@@ -7,7 +7,7 @@
 use polyfish::research::{self, MatchConfig, Opponent};
 use polyfish::types::MapType;
 use polyfish::{Action, ActionError, Game, MapSize, TribeType, TurnRotation};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 const TRIBES: [TribeType; 16] = [
     TribeType::XinXi,
@@ -111,6 +111,26 @@ fn variants(action: &Action, other: &Action, rng: &mut Rng) -> Vec<Action> {
     out
 }
 
+/// The step that ends nearest to another player's unit or city.
+fn closest_step(game: &Game, actions: &[Action]) -> Option<Action> {
+    let (state, mover) = (&game.state, game.current_player_id());
+    let size = state.settings.size;
+    let targets: Vec<i32> = state
+        .tribes
+        .iter()
+        .filter(|(id, _)| **id != mover)
+        .flat_map(|(_, t)| t.units.iter().map(|u| u.coords.idx).chain(t.cities.iter().map(|c| c.idx)))
+        .collect();
+    let distance = |i: i32| {
+        targets.iter().map(|t| (i % size - t % size).abs().max((i / size - t / size).abs())).min().unwrap_or(0)
+    };
+    let steps = actions.iter().filter_map(|a| match a {
+        Action::Step { source, target } if distance(*target) < distance(*source) => Some((distance(*target), a)),
+        _ => None,
+    });
+    steps.min_by_key(|(d, _)| *d).map(|(_, a)| a.clone())
+}
+
 fn kind(action: &Action) -> &'static str {
     match action {
         Action::Step { .. } => "step",
@@ -130,10 +150,43 @@ fn kind(action: &Action) -> &'static str {
 
 #[test]
 fn one_action_alone_is_what_the_list_says() {
-    let mut legal = std::collections::BTreeMap::<&str, usize>::new();
-    let mut illegal = std::collections::BTreeMap::<&str, usize>::new();
-    let (mut ambiguous, mut waiting) = (0usize, 0usize);
-    for g in 0..48 {
+    let mut all = Tally::default();
+    // Four threads, twelve games each.
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = (0..4).map(|part| scope.spawn(move || compare_games((part..48).step_by(4)))).collect();
+        for part in parts {
+            let t = part.join().unwrap();
+            for (into, from) in [(&mut all.legal, t.legal), (&mut all.illegal, t.illegal)] {
+                for (k, n) in from {
+                    *into.entry(k).or_default() += n;
+                }
+            }
+            all.waiting += t.waiting;
+            all.offers += t.offers;
+        }
+    });
+    let Tally { legal, illegal, waiting, offers } = all;
+    eprintln!("legal {legal:?}\nillegal {illegal:?}\nstates without End Turn {waiting}, peace offers {offers}");
+    for k in ["step", "attack", "capture", "build", "research", "summon", "ability", "reward", "harvest", "end turn"] {
+        assert!(legal.get(k).is_some_and(|&n| n > 50), "too few legal {k} actions: {legal:?}");
+        assert!(illegal.get(k).is_some_and(|&n| n > 50), "too few illegal {k} actions: {illegal:?}");
+    }
+    assert!(waiting > 100, "only {waiting} states without End Turn");
+    assert!(offers > 20, "only {offers} waiting peace offers");
+}
+
+/// What a comparison met: legal and illegal actions by kind, states without End Turn, waiting peace offers.
+#[derive(Default)]
+struct Tally {
+    legal: BTreeMap<&'static str, usize>,
+    illegal: BTreeMap<&'static str, usize>,
+    waiting: usize,
+    offers: usize,
+}
+
+fn compare_games(games: impl Iterator<Item = usize>) -> Tally {
+    let Tally { mut legal, mut illegal, mut waiting, mut offers } = Tally::default();
+    for g in games {
         let mut game = game(g);
         // A third of the games have peace offers, whose answers come before every other action.
         if g % 3 == 0 {
@@ -142,7 +195,18 @@ fn one_action_alone_is_what_the_list_says() {
         }
         let mut rng = Rng(0x9E6C_63D0_876A_3F6B ^ (g as u64 + 1));
         let mut seen: Vec<Action> = Vec::new();
-        for _ply in 0..140 {
+        for ply in 0..140 {
+            // In those games an offer waits now and then, as if the other player had just made it.
+            if g % 3 == 0 && ply % 12 == 11 {
+                let mover = game.current_player_id();
+                let other = *game.state.tribes.keys().find(|id| **id != mover).unwrap();
+                let relations = &mut game.state.tribes.get_mut(&mover).unwrap().relations;
+                if let Some(relation) = relations.get_mut(&other) {
+                    relation.has_offered_peace = true;
+                    offers += 1;
+                }
+                game.restamp();
+            }
             let kept = game.kept_decision();
             let actions: Vec<Action> =
                 kept.moves().iter().map(|m| Action::from_move(m.as_ref()).unwrap()).collect();
@@ -172,7 +236,7 @@ fn one_action_alone_is_what_the_list_says() {
                     assert_eq!(refused, Some(ActionError::IllegalAction));
                 }
             }
-            // The child, twice (the second reads the memo), against the list's move and a fresh simulation.
+            // The child, twice (twice from one answer), against the list's move and a fresh simulation.
             for _ in 0..3 {
                 let index = rng.below(actions.len());
                 let action = &actions[index];
@@ -181,12 +245,6 @@ fn one_action_alone_is_what_the_list_says() {
                 }
                 let rotation = if rng.below(2) == 0 { TurnRotation::SamePlayer } else { TurnRotation::NextPlayer };
                 let alone = game.kept_move(action);
-                if actions.iter().filter(|a| *a == action).count() > 1 {
-                    let refused = game.clone().simulate_kept_move(&alone, rotation).err();
-                    assert_eq!(refused, Some(ActionError::AmbiguousAction));
-                    ambiguous += 1;
-                    continue;
-                }
                 let mut listed_child = game.clone();
                 listed_child.simulate_kept(&kept, index, rotation).unwrap();
                 let mut fresh = game.clone();
@@ -203,41 +261,35 @@ fn one_action_alone_is_what_the_list_says() {
                 }
             }
             seen.extend(actions.iter().filter(|_| rng.below(4) == 0).cloned());
-            // Walk on: a random move, End Turn one time in six.
-            let step = if rng.below(6) == 0 && actions.contains(&Action::EndTurn) {
-                Action::EndTurn
-            } else {
-                actions[rng.below(actions.len())].clone()
+            // Walk on: End Turn one time in eight, else an attack or a capture if there is one, else mostly a step
+            // towards the other player's nearest unit or city, so that the armies meet.
+            let pick = |of: &dyn Fn(&Action) -> bool| actions.iter().find(|a| of(a)).cloned();
+            let fight = pick(&|a| matches!(a, Action::Attack { .. } | Action::Capture { .. }));
+            let step = match (rng.below(8), fight) {
+                (0, _) if actions.contains(&Action::EndTurn) => Action::EndTurn,
+                (1..=5, Some(fight)) => fight,
+                (1..=5, None) => closest_step(&game, &actions).unwrap_or_else(|| actions[rng.below(actions.len())].clone()),
+                _ => actions[rng.below(actions.len())].clone(),
             };
             if step != Action::Resign {
                 let _ = game.play(&step);
             }
         }
     }
-    eprintln!("legal {legal:?}\nillegal {illegal:?}\nambiguous {ambiguous}, states without End Turn {waiting}");
-    for k in ["step", "attack", "capture", "build", "research", "summon", "ability", "reward", "harvest", "end turn"] {
-        assert!(legal.get(k).is_some_and(|&n| n > 20), "too few legal {k} actions: {legal:?}");
-        assert!(illegal.get(k).is_some_and(|&n| n > 5), "too few illegal {k} actions: {illegal:?}");
-    }
-    assert!(waiting > 100, "only {waiting} states without End Turn");
+    Tally { legal, illegal, waiting, offers }
 }
 
-/// Two moves with one action are the same move (the stamp of a child names its move by action).
+/// No list holds an action twice (the stamp of a child names its move by its action).
 #[test]
-fn moves_with_one_action_are_the_same_move() {
-    let mut twice = 0usize;
+fn an_action_names_one_move() {
     for g in 0..32 {
         let mut game = game(100 + g);
         let mut rng = Rng(0x1234_5678_9ABC_DEF1 ^ (g as u64 + 1));
         for _ply in 0..140 {
             let kept = game.kept_decision();
-            let mut by_action = std::collections::HashMap::<Action, String>::new();
+            let mut seen = HashSet::new();
             for m in kept.moves() {
-                let text = format!("{m:?}");
-                if let Some(first) = by_action.insert(Action::from_move(m.as_ref()).unwrap(), text.clone()) {
-                    assert_eq!(first, text, "game {g}");
-                    twice += 1;
-                }
+                assert!(seen.insert(Action::from_move(m.as_ref()).unwrap()), "game {g}: {m:?} is listed twice");
             }
             if kept.moves().is_empty() {
                 break;
@@ -248,5 +300,4 @@ fn moves_with_one_action_are_the_same_move() {
             }
         }
     }
-    eprintln!("actions listed twice: {twice}");
 }

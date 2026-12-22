@@ -1,7 +1,5 @@
 // Modified in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 13, S10): a step collects the tiles it reveals in
 // a sorted vector, not a SipHash set.
-// Modified 2026-12-22 (Polytopia-Bot plan 13, S15): a commanded step asks `game::step_path` for its path, which reads a
-// kept move's memo.
 // Modified 2026-12-22 (Polytopia-Bot plan 13, S16): the revealed tiles' vector is sized once.
 //! Unit-specific action functions
 //!
@@ -499,7 +497,8 @@ pub fn step_unit_as(
 
         // Compute path before moving (if it's not involuntary)
         let path = if !involuntary {
-            crate::game::step_path(state, unit, unit_idx, to_tile_idx)
+            crate::moves::compute_shortest_path(state, unit, to_tile_idx)
+                .unwrap_or_else(|| vec![to_tile_idx])
         } else {
             vec![to_tile_idx]
         };

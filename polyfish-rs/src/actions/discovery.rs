@@ -2,7 +2,6 @@
 // arrays; the original stays as `predict_explorer_reference`, the oracle of `tests/explorer_dense.rs`.
 // Modified 2026-12-21 (Polytopia-Bot plan 13, S13): each step scores only the tiles it may step to, from fog scores kept
 // up to date as tiles are revealed, in place of scoring and spreading over the whole board.
-// Modified 2026-12-22 (Polytopia-Bot plan 13, S15): `capital_vision_if_any` says when capital vision explores nothing.
 //! Discovery actions
 
 use crate::actions::city::add_population;
@@ -27,23 +26,20 @@ pub fn discover_tiles(
 /// meets nobody through it (a tribe seen this way is met by the next action's check), so this explores without
 /// calling `try_discover_other_tribes`.
 pub fn capital_vision(state: &mut GameState) -> UndoCallback {
-    capital_vision_if_any(state).unwrap_or_else(|| Box::new(|_| {}))
-}
-
-/// Polytopia-Bot plan 13, S15: [`capital_vision`], `None` where it explores nothing (and so changes nothing).
-pub(crate) fn capital_vision_if_any(state: &mut GameState) -> Option<UndoCallback> {
     if !state.settings._fow {
-        return None;
+        return Box::new(|_| {});
     }
     let pov_id = state.settings.current_player_turn_id;
-    let tribe = state.tribes.get(&pov_id)?;
+    let Some(tribe) = state.tribes.get(&pov_id) else {
+        return Box::new(|_| {});
+    };
     if tribe.known_players.is_empty()
         || !crate::settings::technology::has_technology(
             &tribe.tech_vanilla,
             crate::types::TechnologyType::Diplomacy,
         )
     {
-        return None;
+        return Box::new(|_| {});
     }
     let mut capitals: Vec<i32> = state
         .tiles
@@ -57,10 +53,10 @@ pub(crate) fn capital_vision_if_any(state: &mut GameState) -> Option<UndoCallbac
         .map(|(idx, _)| *idx)
         .collect();
     if capitals.is_empty() {
-        return None;
+        return Box::new(|_| {});
     }
     capitals.sort_unstable();
-    Some(explore(state, pov_id, None, Some(capitals), false))
+    explore(state, pov_id, None, Some(capitals), false)
 }
 
 /// Explore `tiles` for `tribe_id`, who need not be the mover, without the meeting check (T3's `economy::discover`).

@@ -1,8 +1,5 @@
 // Added in the mlhcorapi/Polyfish fork, 2026-12-20 (Polytopia-Bot plan 13, S1 and S2): state stamps, kept
 // decisions and shadow mode, so that a search can keep a state's legal list instead of rebuilding it.
-// Modified 2026-12-22 (Polytopia-Bot plan 13, S15): a kept list also keeps, per move simulated from it, the step's
-// path, the explored check's answer and whether capital vision and the monument check changed anything, so that
-// simulating the same move from the same state again reads them.
 // Modified 2026-12-22 (Polytopia-Bot plan 13, S17): `KeptMove`, one action's legality and move without the list; a
 // child's stamp names the move by its action, not by its index, so both ways reach the same stamp.
 //! Keeping a legal list between calls.
@@ -21,8 +18,8 @@
 //! - [`Game::restamp`] draws a fresh stamp from a process-wide counter;
 //! - simulating a move from a list ([`Game::simulate`], [`Decision::simulate_index`], [`Game::simulate_kept`]) gives
 //!   the child the stamp `hash(parent stamp, the move's action, the rotation)`: the same path from the same root always
-//!   gives the same stamp, and copies that took the same path share it. Two moves of one list with the same action are
-//!   the same move twice (Polaris's Break Ice), so they may share a stamp; shadow mode checks it;
+//!   gives the same stamp, and copies that took the same path share it. Were an action twice in a list, both moves
+//!   would have to be the same move; no list the tests make holds one twice, and shadow mode checks it;
 //! - every other change made through [`Game`] (`play`, the crate-internal `simulate_generated`, every undo returned
 //!   by `play` and `simulate`, [`Game::clone_for_mcts`]) draws a fresh stamp.
 //!
@@ -38,23 +35,12 @@
 //! and panics with a message that starts `shadow:` at the first difference. Every [`Game::kept_move`] is compared with
 //! the full list in the same way. It costs at least a full build per call, so it is for tests and gates, not for
 //! counted runs.
-//!
-//! **Move memos** (plan 13, S15). What a move's simulation computes from the state it starts from and the move alone
-//! is the same every time that move is simulated from that state, and a stamp names the state. So a kept list keeps,
-//! for each move simulated from it, such answers: the path of the step's unit (the first path search the move makes,
-//! with its unit, start and target), the explored check of rules v123 row E5 (whether the move changed the number of
-//! explorations), and whether capital vision and the monument check after the move changed anything. A later
-//! [`Game::simulate_kept`] of the same move from the same state reads them instead of searching the path again,
-//! walking the board twice, and making checks that it knows change nothing. While shadow mode is on, every answer read from a memo is
-//! computed again and compared, and a difference panics with a message that starts `shadow:`.
 
 use super::{Action, ActionError, Game, TurnRotation};
 use crate::actions::UndoCallback;
 use crate::moves::Move;
-use crate::states::{GameState, PlayerId, UnitState};
-use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// The content name of a game state for this process (see the module documentation).
@@ -201,18 +187,14 @@ pub struct KeptDecision {
 struct KeptInner {
     stamp: StateStamp,
     moves: Vec<Box<dyn Move>>,
-    /// The memos of the moves simulated from this list, by index (plan 13, S15). Few moves of a list are simulated,
-    /// so a short list searched in order.
-    memos: Mutex<Vec<(u32, MoveMemo)>>,
 }
 
 /// One action's answer from a state's legal list, made without the list and kept with the state's stamp
 /// ([`Game::kept_move`]; plan 13, S17).
 pub struct KeptMove {
     stamp: StateStamp,
-    /// The list's moves with this action: none, one, or the same move more than once.
+    /// The list's moves with this action: none, or one (more than one is refused as ambiguous).
     moves: Vec<Box<dyn Move>>,
-    memo: Mutex<Option<MoveMemo>>,
 }
 
 impl KeptMove {
@@ -227,107 +209,6 @@ impl KeptMove {
     }
 }
 
-/// Plan 13, S15: what simulating one move from one state computed that depends only on that state and the move.
-#[derive(Clone, Default)]
-struct MoveMemo {
-    /// The move's first path search: its unit (owner and index), start and target, and the path the step takes.
-    path: Option<(PathKey, Vec<i32>)>,
-    answers: MoveAnswers,
-}
-
-/// Plan 13, S15: the answers [`Game::simulate_generated_memo`] takes from a move memo, and leaves in it.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct MoveAnswers {
-    /// The explored check of rules v123 row E5: whether the move changed the number of (tile, explorer) pairs.
-    pub(crate) explored: Option<bool>,
-    /// Whether capital vision explored anything after the move.
-    pub(crate) vision: Option<bool>,
-    /// Whether any player earned a monument after the move.
-    pub(crate) monuments: Option<bool>,
-}
-
-/// Plan 13, S15: runs `step` unless the memo knows that it changes nothing, and notes whether it changed anything. In
-/// shadow mode it always runs, and an answer that differs from the memo's panics.
-pub(crate) fn unless_known_noop(
-    known: &mut Option<bool>,
-    what: &str,
-    step: impl FnOnce() -> Option<UndoCallback>,
-) -> UndoCallback {
-    if *known == Some(false) && !shadow() {
-        return Box::new(|_| {});
-    }
-    let undo = step();
-    let changed = undo.is_some();
-    if shadow() {
-        assert!(
-            known.is_none_or(|k| k == changed),
-            "shadow: the memo says {what} changes {known:?}, the step says {changed}"
-        );
-    }
-    *known = Some(changed);
-    undo.unwrap_or_else(|| Box::new(|_| {}))
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct PathKey {
-    owner: PlayerId,
-    unit: usize,
-    from: i32,
-    to: i32,
-}
-
-/// The path memo of the move being simulated by [`Game::simulate_kept`] on this thread: what the memo held, whether
-/// the move has asked for its first path, and the path it found.
-struct PathSlot {
-    known: Option<(PathKey, Vec<i32>)>,
-    asked: bool,
-    found: Option<(PathKey, Vec<i32>)>,
-}
-
-thread_local! {
-    static PATH_SLOT: RefCell<Option<PathSlot>> = const { RefCell::new(None) };
-}
-
-/// Clears this thread's path slot when the simulation ends, a panic included.
-struct SlotGuard;
-
-impl Drop for SlotGuard {
-    fn drop(&mut self) {
-        PATH_SLOT.with(|slot| slot.borrow_mut().take());
-    }
-}
-
-/// The path a commanded step of `unit` (the `unit_idx`-th unit of its owner) to `target` takes:
-/// [`crate::moves::compute_shortest_path`], or the target alone where it finds none. The first such search of a move
-/// simulated by [`Game::simulate_kept`] reads the move's memo when it holds the same unit, start and target, and
-/// fills it otherwise (plan 13, S15).
-pub(crate) fn step_path(state: &GameState, unit: &UnitState, unit_idx: usize, target: i32) -> Vec<i32> {
-    let search = || crate::moves::compute_shortest_path(state, unit, target).unwrap_or_else(|| vec![target]);
-    PATH_SLOT.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        let Some(slot) = slot.as_mut().filter(|s| !s.asked) else {
-            return search();
-        };
-        slot.asked = true;
-        let key = PathKey { owner: unit.owner, unit: unit_idx, from: unit.coords.idx, to: target };
-        if let Some((_, path)) = slot.known.take_if(|(known, _)| *known == key) {
-            // In shadow mode, the path used is compared with a fresh search's.
-            if shadow() {
-                let fresh = search();
-                assert!(
-                    fresh == path,
-                    "shadow: the memo's path {path:?} of the unit at {} to {target} differs from a fresh search's {fresh:?}",
-                    key.from
-                );
-            }
-            return path;
-        }
-        let path = search();
-        slot.found = Some((key, path.clone()));
-        path
-    })
-}
-
 impl KeptDecision {
     /// The moves in engine order, Resign last where it is legal (as [`crate::Decision::moves`]).
     pub fn moves(&self) -> &[Box<dyn Move>] {
@@ -337,21 +218,6 @@ impl KeptDecision {
     /// The stamp of the state the list was built from.
     pub fn stamp(&self) -> StateStamp {
         self.inner.stamp
-    }
-
-    /// Plan 13, S15, for tests and telemetry: how many moves of this list hold a memo, and how many of those hold a
-    /// path.
-    pub fn memo_counts(&self) -> (usize, usize) {
-        let memos = self.inner.memos.lock().unwrap_or_else(|e| e.into_inner());
-        (memos.len(), memos.iter().filter(|(_, m)| m.path.is_some()).count())
-    }
-
-    /// Plan 13, S15, for tests and telemetry: how many moves of this list hold a memo whose answer is "changed" for
-    /// the explored check, capital vision and the monument check, in that order.
-    pub fn memo_changes(&self) -> [usize; 3] {
-        let memos = self.inner.memos.lock().unwrap_or_else(|e| e.into_inner());
-        let count = |f: fn(&MoveAnswers) -> Option<bool>| memos.iter().filter(|(_, m)| f(&m.answers) == Some(true)).count();
-        [count(|a| a.explored), count(|a| a.vision), count(|a| a.monuments)]
     }
 
     /// Whether `game` is still the state this list was built from (its stamp is unchanged). Never for a list kept
@@ -412,7 +278,6 @@ impl Game {
             inner: Arc::new(KeptInner {
                 stamp: self.state._stamp,
                 moves: self.decision_moves(),
-                memos: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -438,21 +303,7 @@ impl Game {
             }
         }
         let selected = kept.moves().get(index).ok_or(ActionError::IllegalAction)?;
-        // Plan 13, S15: the move's memo, if it was simulated from this state before.
-        let key = index as u32;
-        let memo = {
-            let memos = kept.inner.memos.lock().unwrap_or_else(|e| e.into_inner());
-            memos.iter().find(|(i, _)| *i == key).map(|(_, m)| m.clone())
-        };
-        let (undo, learned) = self.simulate_with_memo(selected.as_ref(), kept.stamp(), rotation, memo)?;
-        if let Some(memo) = learned {
-            let mut memos = kept.inner.memos.lock().unwrap_or_else(|e| e.into_inner());
-            match memos.iter_mut().find(|(i, _)| *i == key) {
-                Some((_, m)) => *m = memo,
-                None => memos.push((key, memo)),
-            }
-        }
-        Ok(undo)
+        self.simulate_named(selected.as_ref(), kept.stamp(), rotation)
     }
 
     /// Whether `action` is legal in this state, and the move it names, without building the list (plan 13, S17): what
@@ -473,7 +324,7 @@ impl Game {
             let same = |pair: &[Box<dyn Move>]| format!("{:?}", pair[0]) == format!("{:?}", pair[1]);
             assert!(full.windows(2).all(same), "shadow: {action:?} names different moves: {full:?}");
         }
-        KeptMove { stamp: self.state._stamp, moves, memo: Mutex::new(None) }
+        KeptMove { stamp: self.state._stamp, moves }
     }
 
     /// The moves of the full list with this action.
@@ -509,42 +360,44 @@ impl Game {
                 "shadow: the kept move {selected:?} is {full:?} in a fresh build"
             );
         }
-        let memo = kept.memo.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let (undo, learned) = self.simulate_with_memo(selected.as_ref(), kept.stamp, rotation, memo)?;
-        if learned.is_some() {
-            *kept.memo.lock().unwrap_or_else(|e| e.into_inner()) = learned;
-        }
-        Ok(undo)
+        self.simulate_named(selected.as_ref(), kept.stamp, rotation)
     }
 
-    /// Simulates `selected`, a move of the state named `parent`, reading its memo, and gives the child its stamp. Also
-    /// returns the memo to keep, when this simulation found something it did not hold (plan 13, S15).
-    fn simulate_with_memo(
+    /// Simulates `selected`, a move of the state named `parent`, and gives the child its stamp.
+    fn simulate_named(
         &mut self,
         selected: &dyn Move,
         parent: StateStamp,
         rotation: TurnRotation,
-        memo: Option<MoveMemo>,
-    ) -> Result<(UndoCallback, Option<MoveMemo>), ActionError> {
+    ) -> Result<UndoCallback, ActionError> {
+        let undo = self
+            .simulate_generated_with_rotation(selected, Some(rotation))
+            .ok_or(ActionError::ExecutionFailed)?;
         let action = Action::from_move(selected).expect("generated move has an action identity");
-        let had_memo = memo.is_some();
-        let mut memo = memo.unwrap_or_default();
-        let known_path = memo.path.is_some();
-        PATH_SLOT.with(|slot| {
-            *slot.borrow_mut() = Some(PathSlot { known: memo.path.take(), asked: false, found: None });
-        });
-        let guard = SlotGuard;
-        let undo = self.simulate_generated_memo(selected, Some(rotation), &mut memo.answers);
-        let slot = PATH_SLOT.with(|slot| slot.borrow_mut().take());
-        drop(guard);
-        let undo = undo.ok_or(ActionError::ExecutionFailed)?;
         self.state._stamp = parent.child(&action, rotation);
-        // Keep what this simulation found that the memo did not hold.
-        let found = slot.and_then(|s| s.found);
-        let learned = (!had_memo || (!known_path && found.is_some())).then(|| {
-            memo.path = found;
-            memo
-        });
-        Ok((undo, learned))
+        Ok(undo)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_action_named_twice_is_refused() {
+        let mut game = Game::new();
+        let mut twice = game.kept_move(&Action::EndTurn);
+        let mut other = game.kept_move(&Action::EndTurn);
+        twice.moves = vec![Box::new(crate::moves::EndTurnMove), Box::new(crate::moves::EndTurnMove)];
+        assert!(twice.is_legal());
+        assert_eq!(
+            game.simulate_kept_move(&twice, TurnRotation::SamePlayer).err(),
+            Some(ActionError::AmbiguousAction)
+        );
+        other.stamp = StateStamp::UNNAMED;
+        assert_eq!(
+            game.simulate_kept_move(&other, TurnRotation::SamePlayer).err(),
+            Some(ActionError::StaleDecision)
+        );
     }
 }

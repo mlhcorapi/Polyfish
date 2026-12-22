@@ -5,9 +5,6 @@
 // state.
 // Modified 2026-12-21 (Polytopia-Bot plan 13, S11): the explored check of rules v123 row E5 compares explorer masks
 // before counting them (`game/explored.rs`).
-// Modified 2026-12-22 (Polytopia-Bot plan 13, S15): `simulate_generated_memo` takes the explored check's answer from a
-// kept move's memo when it holds one, skips capital vision and the monument check where the memo knows they change
-// nothing, and gives back what the memo did not hold (`game/kept.rs`).
 //! Main Game struct
 //!
 //! This is the primary interface for running the Polytopia simulation.
@@ -33,8 +30,6 @@ mod explored;
 mod kept;
 pub use decision::{Action, ActionError, Decision, TurnRotation};
 pub use kept::{KeptDecision, KeptMove, StateStamp, set_shadow, shadow};
-pub(crate) use kept::step_path;
-use kept::{MoveAnswers, unless_known_noop};
 
 /// Starting owner ID (first player)
 pub const STARTING_OWNER_ID: PlayerId = 1;
@@ -483,20 +478,6 @@ impl Game {
         game_move: &dyn Move,
         rotation: Option<TurnRotation>,
     ) -> Option<UndoCallback> {
-        self.simulate_generated_memo(game_move, rotation, &mut MoveAnswers::default())
-    }
-
-    /// `simulate_generated_with_rotation`, with a move memo's answers for this move from this state (plan 13, S15):
-    /// the explored check (rules v123 row E5) is not made where the memo holds its answer, and capital vision and the
-    /// monument check are not made where the memo knows they change nothing; in shadow mode all are made, and
-    /// compared. Answers the memo did not hold are left in it. Moves that end the turn or resign make none of these
-    /// and leave the answers as they are.
-    pub(super) fn simulate_generated_memo(
-        &mut self,
-        game_move: &dyn Move,
-        rotation: Option<TurnRotation>,
-        answers: &mut MoveAnswers,
-    ) -> Option<UndoCallback> {
         #[cfg(feature = "op-counters")]
         let _span = crate::op_counters::span(crate::op_counters::SIMULATE);
         if self.state.settings._game_over {
@@ -509,6 +490,7 @@ impl Game {
         // NOTE: We deliberately do NOT set _are_you_sure = true here
         // This prevents exploration during MCTS simulations
         let mover = self.state.settings.current_player_turn_id;
+        let explored_before = explored::ExploredBefore::take(&self.state); // plan 13, S11
 
         let undo = if game_move.move_type() == MoveType::EndTurn {
             SIM_END_TURN_EDGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -560,10 +542,6 @@ impl Game {
                 s._stamp = StateStamp::fresh(); // plan 13: an undone state gets a new name
             }) as UndoCallback
         } else {
-            // Plan 13, S11; S15: the explorers before the move, unless the memo knows the check's answer (in shadow
-            // mode, always, to compare).
-            let explored_before =
-                (answers.explored.is_none() || kept::shadow()).then(|| explored::ExploredBefore::take(&self.state));
             let result = game_move.execute(&mut self.state, MoveExecution::INTERNAL);
             if let Err(e) = result {
                 eprintln!("Error executing simulated move: {}", e);
@@ -574,32 +552,15 @@ impl Game {
             // Try discovering new tribes after the move (won't actually reveal in simulation)
             let discover_undo = try_discover_other_tribes(&mut self.state);
             // Rules v123 (plan 11, row V7): Diplomacy's capital vision (score credit only in a simulation).
-            let vision_undo = unless_known_noop(&mut answers.vision, "capital vision", || {
-                actions::discovery::capital_vision_if_any(&mut self.state)
-            });
+            let vision_undo = actions::discovery::capital_vision(&mut self.state);
             // Rules v123 (plan 11, row E5): an action that explored updates the routes and the mover's connections.
-            let checked = explored_before.map(|before| before.changed(&self.state));
-            let changed = match answers.explored {
-                Some(known) => known,
-                None => checked.expect("the check is made when the memo has no answer"),
-            };
-            if let Some(checked) = checked {
-                // In shadow mode, the answer used is compared with the check's.
-                assert!(
-                    checked == changed,
-                    "shadow: the memo's explored check {changed} differs from the check's {checked}"
-                );
-                answers.explored = Some(checked);
-            }
-            let connect_undo = if changed {
+            let connect_undo = if explored_before.changed(&self.state) {
                 actions::connection::update_capital_connections(&mut self.state, mover)
             } else {
                 actions::noop_undo()
             };
             // Rules v123 (plan 11, row B9): every player keeps the monuments it has earned.
-            let monuments_undo = unless_known_noop(&mut answers.monuments, "the monument check", || {
-                crate::settings::tasks::remember_monuments_if_any(&mut self.state)
-            });
+            let monuments_undo = crate::settings::tasks::remember_monuments(&mut self.state);
 
             // Track the move type in recent moves
             self.state

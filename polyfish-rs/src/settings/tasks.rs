@@ -2,7 +2,6 @@
 // technology tree is built once per tribe type, not walked again in every monument check.
 // Modified 2026-12-21 (Polytopia-Bot plan 13, S3): `remember_monuments` takes the players in their stored order and
 // updates each player's monuments once.
-// Modified 2026-12-22 (Polytopia-Bot plan 13, S15): `remember_monuments_if_any` says when nothing was added.
 use crate::states::GameState;
 use crate::types::{StructureType, TaskType, TechnologyType};
 
@@ -163,12 +162,6 @@ fn walk_tree(tribe: crate::types::TribeType) -> Vec<TechnologyType> {
 /// player's monuments are updated once from a copy. A task's condition reads its own player and never
 /// `earned_monuments`, so the order changes nothing that is kept, and the undo removes exactly what was added.
 pub fn remember_monuments(state: &mut GameState) -> crate::actions::UndoCallback {
-    remember_monuments_if_any(state).unwrap_or_else(|| Box::new(|_| {}))
-}
-
-/// Polytopia-Bot plan 13, S15: [`remember_monuments`], `None` where no player earned a monument (and so nothing
-/// changed).
-pub(crate) fn remember_monuments_if_any(state: &mut GameState) -> Option<crate::actions::UndoCallback> {
     use strum::IntoEnumIterator;
     let mut added: Vec<(crate::PlayerId, StructureType)> = Vec::new();
     for slot in 0..state.tribes.len() {
@@ -191,15 +184,15 @@ pub(crate) fn remember_monuments_if_any(state: &mut GameState) -> Option<crate::
         }
     }
     if added.is_empty() {
-        return None;
+        return Box::new(|_| {});
     }
-    Some(Box::new(move |s: &mut GameState| {
+    Box::new(move |s: &mut GameState| {
         for (id, structure) in added.iter().rev() {
             if let Some(tribe) = s.tribes.get_mut(id) {
                 tribe.earned_monuments.remove(structure);
             }
         }
-    }))
+    })
 }
 
 #[cfg(test)]
