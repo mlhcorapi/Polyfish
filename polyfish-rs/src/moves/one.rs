@@ -53,10 +53,10 @@ fn moves_of_kind(state: &GameState, action: &Action, moves: &mut Vec<Box<dyn Mov
                 super::unit_attacks(state, unit, &occupied, moves);
             }
         }
-        Action::Step { source, .. } => {
+        Action::Step { source, target, .. } => {
             let occupied = OccupiedTiles::new(state);
             for unit in units_at(*source) {
-                super::unit_steps(state, unit, &occupied, moves);
+                super::unit_step_to(state, unit, &occupied, *target, moves);
             }
         }
         // Units, territory tiles and players all have abilities, and an ability's source and target do not say which.

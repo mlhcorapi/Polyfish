@@ -369,6 +369,19 @@ fn unit_steps(state: &GameState, unit: &UnitState, occupied: &OccupiedTiles, mov
     }
 }
 
+/// [`unit_steps`]' move to one tile, if it holds one (Polytopia-Bot plan 13, S22).
+fn unit_step_to(
+    state: &GameState,
+    unit: &UnitState,
+    occupied: &OccupiedTiles,
+    target: i32,
+    moves: &mut Vec<Box<dyn Move>>,
+) {
+    if steps_to(state, unit, occupied, target) {
+        moves.push(Box::new(StepMove::new(unit.coords.idx, target)));
+    }
+}
+
 /// Generate capture moves
 fn generate_capture_moves(state: &GameState, unit: &UnitState, moves: &mut Vec<Box<dyn Move>>) {
     let idx = unit.coords.idx;
@@ -534,15 +547,54 @@ fn step_targets<'a>(
     };
     let owner = unit.owner;
     let infiltrate = has_skill(unit.unit_type, SkillType::Infiltrate);
-    reachable.into_iter().map(|(index, _)| index).filter(move |&index| {
-        // Rules v123 (Polytopia-Bot plan 11, row U15): a tile held by a unit hidden from the mover is a destination
-        // (the move reveals it); row M4: see `may_finish_on`.
-        index != source
-            && (!occupied.may_contain(index)
-                || crate::functions::get_true_unit_at(state, index)
-                    .is_none_or(|other| hidden_from(state, other, owner)))
-            && may_finish_on(state, owner, infiltrate, index)
-    })
+    reachable
+        .into_iter()
+        .map(|(index, _)| index)
+        .filter(move |&index| may_stop_on(state, source, owner, infiltrate, occupied, index))
+}
+
+/// Whether a unit that can reach `index` may end its step there (Polytopia-Bot plan 13, S22: taken out of
+/// [`step_targets`], which [`steps_to`] answers for one tile).
+fn may_stop_on(
+    state: &GameState,
+    source: i32,
+    owner: PlayerId,
+    infiltrate: bool,
+    occupied: &OccupiedTiles,
+    index: i32,
+) -> bool {
+    // Rules v123 (Polytopia-Bot plan 11, row U15): a tile held by a unit hidden from the mover is a destination
+    // (the move reveals it); row M4: see `may_finish_on`.
+    index != source
+        && (!occupied.may_contain(index)
+            || crate::functions::get_true_unit_at(state, index).is_none_or(|other| hidden_from(state, other, owner)))
+        && may_finish_on(state, owner, infiltrate, index)
+}
+
+/// Polytopia-Bot plan 13, S22: whether [`step_targets`] holds `target`, without the search where the tile itself says
+/// so. A tile the unit cannot step onto, or not stop on, is no target. An open tile next to the unit is one: the search
+/// takes every open neighbour of its first tile, whatever the step costs. Any other tile is searched for.
+fn steps_to(state: &GameState, unit: &UnitState, occupied: &OccupiedTiles, target: i32) -> bool {
+    let size = state.settings.size;
+    let source = unit.coords.idx;
+    if unit.moved || unit.parent_unit_idx.is_some() || target < 0 || target >= size * size {
+        return false;
+    }
+    let infiltrate = has_skill(unit.unit_type, SkillType::Infiltrate);
+    if !is_steppable(state, unit, target, false, Some(occupied))
+        || !may_stop_on(state, source, unit.owner, infiltrate, occupied, target)
+    {
+        return false;
+    }
+    let next_to = (target % size - source % size).abs() <= 1 && (target / size - source / size).abs() <= 1;
+    if next_to
+        && crate::functions::get_unit_movement(state, unit) > 0
+        && !bridge_blocks(state, unit, source, target)
+        && compute_movement_cost(state, unit, source, target) >= 0.0
+    {
+        return true;
+    }
+    step_targets(state, unit, occupied).any(|index| index == target)
 }
 
 /// Rules v123 (Polytopia-Bot plan 11, rows U15, M3): a unit of another player is hidden from `viewer` when it is
@@ -2050,9 +2102,9 @@ mod memo_tests {
         assert!(pairs > 100_000 && differ_by_rule > 1000);
     }
 
-    /// S21: where the direct step to a neighbouring tile is taken for the path without a search
+    /// S21 and S22: where the direct step to a neighbouring tile is taken for the path without a search
     /// ([`direct_step_is_the_path`]), the reference search answers with that step; elsewhere the search answers as
-    /// before. Every unit type, moved to a tile next to an enemy and to two random ones, on boards of random games as
+    /// before; and a unit's legal steps, whole ([`step_targets`]) and tile by tile ([`steps_to`]), are the reference's. Every unit type, moved to a tile next to an enemy and to two random ones, on boards of random games as
     /// they are; with every tile explored, every technology and roads on half the land; with Polarism, a third of the
     /// land flooded and frozen roads besides; and with roads and bridges but no added technology.
     #[test]
@@ -2133,6 +2185,7 @@ mod memo_tests {
                         let mover = state.settings.current_player_turn_id;
                         let Some(first) = state.tribes.get(&mover).and_then(|t| t.units.first()) else { continue };
                         let size = state.settings.size;
+                        let occupied = OccupiedTiles::new(state);
                         let near: Vec<i32> =
                             (0..size * size).filter(|&i| is_adjacent_to_enemy_reference(state, i, mover)).collect();
                         for unit_type in UnitType::iter() {
@@ -2150,6 +2203,20 @@ mod memo_tests {
                                 let fly = settings.skills.contains(&SkillType::Fly);
                                 let rules = StepRules::of(state, &unit, aquatic, fly);
                                 let max_cost = crate::functions::get_unit_movement(state, &unit) * 10;
+                                // S22 on the same boards: the unit's legal steps, whole and tile by tile.
+                                unit.moved = false;
+                                unit.parent_unit_idx = None;
+                                let infiltrate = has_skill(unit_type, SkillType::Infiltrate);
+                                let expected: Vec<i32> = compute_reachable_tiles_reference(state, &unit, &occupied)
+                                    .into_keys()
+                                    .filter(|&i| may_stop_on(state, source, unit.owner, infiltrate, &occupied, i))
+                                    .collect();
+                                let listed: Vec<i32> = step_targets(state, &unit, &occupied).collect();
+                                assert_eq!(listed, expected, "game {g} ply {ply}: {unit_type:?} at {source}");
+                                for i in 0..size * size {
+                                    let one = steps_to(state, &unit, &occupied, i);
+                                    assert_eq!(one, expected.contains(&i), "game {g}: {unit_type:?} {source} to {i}");
+                                }
                                 for target in adjacent_indices(size, source, 1) {
                                     let new = compute_shortest_path(state, &unit, target);
                                     let old = compute_shortest_path_reference(state, &unit, target);
@@ -2229,7 +2296,7 @@ mod memo_tests {
             _ => 1,
         };
         let (mut units, mut reached, mut paths, mut found, mut roads) = (0usize, 0usize, 0usize, 0usize, 0usize);
-        let mut zocs = 0usize;
+        let (mut zocs, mut steps) = (0usize, 0usize);
         for g in 0..16usize {
             let size = if g % 2 == 0 { MapSize::Tiny } else { MapSize::Small };
             let mut game = research::new_match_on(
@@ -2254,6 +2321,25 @@ mod memo_tests {
                     assert_eq!(new.len(), old.len(), "game {g}: reachable tiles of the unit at {}", unit.coords.idx);
                     for (a, b) in new.iter().zip(&old) {
                         assert!(a.0 == b.0 && a.1.to_bits() == b.1.to_bits(), "game {g}: {a:?} against {b:?}");
+                    }
+                    // S22: the legal steps of the unit, and the answer for each tile alone, against the
+                    // reference's reach with the same filter. A unit that has moved, and one that has not.
+                    for moved in [false, true] {
+                        let mut unit = unit.clone();
+                        unit.moved = moved;
+                        let infiltrate = has_skill(unit.unit_type, SkillType::Infiltrate);
+                        let expected: Vec<i32> = old
+                            .iter()
+                            .map(|&(i, _)| i)
+                            .filter(|_| !moved && unit.parent_unit_idx.is_none())
+                            .filter(|&i| may_stop_on(state, unit.coords.idx, unit.owner, infiltrate, &occupied, i))
+                            .collect();
+                        assert_eq!(step_targets(state, &unit, &occupied).collect::<Vec<_>>(), expected, "game {g}");
+                        for i in -1..=n {
+                            let one = steps_to(state, &unit, &occupied, i);
+                            assert_eq!(one, expected.contains(&i), "game {g}: {} to {i}", unit.coords.idx);
+                        }
+                        steps += expected.len();
                     }
                     reached += new.len();
                     roads += (0..n).filter(|&i| is_roadpath_and_usable(state, unit, i)).count();
@@ -2311,8 +2397,9 @@ mod memo_tests {
         }
         eprintln!(
             "memo_tests: {units} unit searches, {reached} reachable tiles, {paths} paths ({found} found), \
-             {roads} usable road tiles seen, {zocs} tiles in a zone of control"
+             {roads} usable road tiles seen, {zocs} tiles in a zone of control, {steps} legal steps"
         );
         assert!(units > 1000 && paths > 1000 && roads > 100 && zocs > 100);
+        assert!(steps > 10_000);
     }
 }
