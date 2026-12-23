@@ -1,5 +1,7 @@
-// Modified in the mlhcorapi/Polyfish fork, 2026-12-21 (Polytopia-Bot plan 13, S11): `PlayerIdSet::mask_and_overflow`.
+// Modified in the mlhcorapi/Polyfish fork (Polytopia-Bot plan 13): 2026-12-21 (S11), `PlayerIdSet::mask_and_overflow`;
+// 2026-12-23 (S29), `PlayerIdSet` is `Copy`, with the ids past its mask in a list of their own.
 use std::collections::BTreeSet;
+use std::sync::RwLock;
 
 use serde::ser::SerializeSeq;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -8,52 +10,75 @@ use strum::IntoEnumIterator;
 use crate::{states::PlayerId, types::TileEffect};
 
 /// Player IDs stored inline for normal seat IDs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayerIdSet {
     mask: u64,
-    overflow: Option<Box<BTreeSet<PlayerId>>>,
+    /// The ids past the mask: 0 for none, else the place, counted from 1, of their set in [`OVERFLOW`].
+    overflow: u32,
 }
+
+/// Every set of ids past the mask that this process has met, each once and never freed, so that equal sets have equal
+/// places and a `PlayerIdSet`, with it a tile and a whole board of tiles, is copied as plain bytes. No match has such
+/// ids (its players are numbered from 1), so the list stays empty in play.
+static OVERFLOW: RwLock<Vec<&'static BTreeSet<PlayerId>>> = RwLock::new(Vec::new());
 
 pub type TileExplorers = PlayerIdSet;
 
 impl Default for PlayerIdSet {
     fn default() -> Self {
-        Self { mask: 0, overflow: None }
+        Self { mask: 0, overflow: 0 }
     }
 }
 
 impl PlayerIdSet {
     pub fn is_empty(&self) -> bool {
-        self.mask == 0 && self.overflow.is_none()
+        self.mask == 0 && self.overflow == 0
     }
 
     pub fn len(&self) -> usize {
-        self.mask.count_ones() as usize + self.overflow.as_ref().map_or(0, |ids| ids.len())
+        self.mask.count_ones() as usize + self.past_mask().map_or(0, |ids| ids.len())
+    }
+
+    /// The ids past the mask.
+    fn past_mask(&self) -> Option<&'static BTreeSet<PlayerId>> {
+        let place = (self.overflow as usize).checked_sub(1)?;
+        Some(OVERFLOW.read().expect("no thread panics while it holds the list")[place])
+    }
+
+    /// Makes `ids` the ids past the mask.
+    fn set_past_mask(&mut self, ids: BTreeSet<PlayerId>) {
+        if ids.is_empty() {
+            self.overflow = 0;
+            return;
+        }
+        let mut sets = OVERFLOW.write().expect("no thread panics while it holds the list");
+        let place = sets.iter().position(|known| **known == ids).unwrap_or_else(|| {
+            sets.push(Box::leak(Box::new(ids)));
+            sets.len() - 1
+        });
+        self.overflow = u32::try_from(place + 1).expect("fewer than 2^32 sets");
     }
 
     /// Added in the mlhcorapi/Polyfish fork (Polytopia-Bot plan 13, S11): the set's inline mask, and whether it also
     /// holds ids past the mask.
     #[inline]
     pub(crate) fn mask_and_overflow(&self) -> (u64, bool) {
-        (self.mask, self.overflow.is_some())
+        (self.mask, self.overflow != 0)
     }
 
     pub fn contains(&self, player: &PlayerId) -> bool {
         match Self::bit(*player) {
             Some(bit) => self.mask & bit != 0,
-            None => self
-                .overflow
-                .as_ref()
-                .is_some_and(|ids| ids.contains(player)),
+            None => self.past_mask().is_some_and(|ids| ids.contains(player)),
         }
     }
 
     pub fn insert(&mut self, player: PlayerId) -> bool {
         let Some(bit) = Self::bit(player) else {
-            return self
-                .overflow
-                .get_or_insert_with(Box::default)
-                .insert(player);
+            let mut ids = self.past_mask().cloned().unwrap_or_default();
+            let inserted = ids.insert(player);
+            self.set_past_mask(ids);
+            return inserted;
         };
         let inserted = self.mask & bit == 0;
         self.mask |= bit;
@@ -66,19 +91,18 @@ impl PlayerIdSet {
             self.mask &= !bit;
             return removed;
         }
-        let Some(overflow) = &mut self.overflow else {
+        let Some(ids) = self.past_mask() else {
             return false;
         };
-        let removed = overflow.remove(player);
-        if overflow.is_empty() {
-            self.overflow = None;
-        }
+        let mut ids = ids.clone();
+        let removed = ids.remove(player);
+        self.set_past_mask(ids);
         removed
     }
 
     pub fn clear(&mut self) {
         self.mask = 0;
-        self.overflow = None;
+        self.overflow = 0;
     }
 
     pub fn retain(&mut self, mut keep: impl FnMut(&PlayerId) -> bool) {
@@ -87,16 +111,15 @@ impl PlayerIdSet {
                 self.mask &= !(1 << id);
             }
         }
-        if let Some(overflow) = &mut self.overflow {
-            overflow.retain(keep);
-            if overflow.is_empty() {
-                self.overflow = None;
-            }
+        if let Some(ids) = self.past_mask() {
+            let mut ids = ids.clone();
+            ids.retain(keep);
+            self.set_past_mask(ids);
         }
     }
 
     pub fn iter(&self) -> impl Iterator<Item = PlayerId> + '_ {
-        Self::inline_ids(self.mask).chain(self.overflow.iter().flat_map(|ids| ids.iter().copied()))
+        Self::inline_ids(self.mask).chain(self.past_mask().into_iter().flatten().copied())
     }
 
     fn bit(id: PlayerId) -> Option<u64> {
@@ -216,7 +239,7 @@ mod tests {
         assert_eq!(explorers.iter().collect::<Vec<_>>(), vec![63, i32::MAX]);
         assert!(explorers.remove(&i32::MAX));
         assert!(!explorers.remove(&i32::MAX));
-        assert!(explorers.overflow.is_none());
+        assert_eq!(explorers.overflow, 0);
         explorers.clear();
         assert_eq!(explorers.iter().count(), 0);
         assert_eq!(original.iter().count(), ids.len());

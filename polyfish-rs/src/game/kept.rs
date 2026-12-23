@@ -3,6 +3,7 @@
 // Modified 2026-12-22 (Polytopia-Bot plan 13, S17): `KeptMove`, one action's legality and move without the list; a
 // child's stamp names the move by its action, not by its index, so both ways reach the same stamp.
 // Modified 2026-12-22 (Polytopia-Bot plan 13, S26): `Trial`, a simulation taken back with the state's own name.
+// Modified 2026-12-23 (Polytopia-Bot plan 13, S31): each thread numbers fresh stamps by itself.
 //! Keeping a legal list between calls.
 //!
 //! [`Game::simulate`] builds the whole legal list to find the action it applies, and every legality check builds it
@@ -12,11 +13,11 @@
 //! **Stamps.** Every [`GameState`] carries a 128-bit [`StateStamp`] that names its content for this process. It is
 //! never serialized, never shown by `Debug` (it prints the same text for every stamp), and a clone keeps it:
 //! - a state made by `GameState::default()` or deserialized is *unnamed* ([`StateStamp::UNNAMED`], a constant, so
-//!   the map generator never reaches the counter below: the fork's Aeneas proofs of it allow no atomics). The
+//!   the map generator never reaches the numbers below: the fork's Aeneas proofs of it allow no atomics). The
 //!   engine's own constructors ([`Game::new`], [`Game::from_json`], [`Game::post_load`], `research::observation`)
 //!   and [`Game::decision`] name it; a list kept from an unnamed state is never current, so [`Game::simulate_kept`]
 //!   refuses it;
-//! - [`Game::restamp`] draws a fresh stamp from a process-wide counter;
+//! - [`Game::restamp`] draws a fresh stamp, one that no other state of this process has had;
 //! - simulating a move from a list ([`Game::simulate`], [`Decision::simulate_index`], [`Game::simulate_kept`]) gives
 //!   the child the stamp `hash(parent stamp, the move's action, the rotation)`: the same path from the same root always
 //!   gives the same stamp, and copies that took the same path share it. Were an action twice in a list, both moves
@@ -48,6 +49,7 @@ use super::{Action, ActionError, Game, TurnRotation};
 use crate::actions::UndoCallback;
 use crate::moves::Move;
 use crate::states::GameState;
+use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -56,7 +58,29 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StateStamp(u128);
 
-static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
+/// The blocks of numbers that threads have taken for fresh stamps.
+static BLOCKS: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// The number of this thread's next fresh stamp: its block in the upper half, the place in the block in the lower.
+    static NEXT: Cell<u64> = const { Cell::new(0) };
+}
+
+/// A number no other call in this process returns. A search takes one or more per simulated move, so with one counter
+/// for the process every running game would write the same cache line tens of thousands of times a second and wait for
+/// the others to let go of it. So each thread takes a block of numbers for itself, and another when that is used up.
+#[inline]
+fn next_number() -> u64 {
+    NEXT.with(|next| {
+        let mut n = next.get();
+        // Place 0 of a block is never given out: it means that a block has to be taken.
+        if n as u32 == 0 {
+            n = ((BLOCKS.fetch_add(1, Ordering::Relaxed) + 1) << 32) | 1;
+        }
+        next.set(n + 1);
+        n
+    })
+}
 
 const K1: u64 = 0x9E37_79B9_7F4A_7C15;
 const K2: u64 = 0xD1B5_4A32_D192_ED03;
@@ -89,7 +113,7 @@ impl StateStamp {
 
     /// A stamp no other state of this process has had.
     pub fn fresh() -> Self {
-        let n = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
+        let n = next_number();
         // Roots are hashed with a tag no child index reaches (children use index < 2^32).
         StateStamp(mix128(n, !0, u64::MAX))
     }
@@ -471,6 +495,26 @@ fn difference(a: &GameState, b: &GameState) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_two_fresh_stamps_are_equal() {
+        // Four threads, each past the end of a block.
+        let draw = || {
+            let mut drawn: Vec<u64> = (0..1000).map(|_| next_number()).collect();
+            NEXT.with(|next| next.set(next.get() | 0xFFFF_FF00));
+            drawn.extend((0..1000).map(|_| next_number()));
+            drawn
+        };
+        let threads: Vec<_> = (0..4).map(|_| std::thread::spawn(draw)).collect();
+        let mut all: Vec<u64> = threads.into_iter().flat_map(|t| t.join().unwrap()).collect();
+        assert_eq!(all.len(), 8000);
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), 8000);
+        assert!(all.iter().all(|n| *n as u32 != 0));
+        assert_ne!(StateStamp::fresh(), StateStamp::fresh());
+        assert!(!StateStamp::fresh().is_unnamed());
+    }
 
     #[test]
     fn an_action_named_twice_is_refused() {

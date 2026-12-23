@@ -1,4 +1,5 @@
-// Modified in the mlhcorapi/Polyfish fork, 2026-12-20 (Polytopia-Bot plan 13): `GameState::_stamp`.
+// Modified in the mlhcorapi/Polyfish fork (Polytopia-Bot plan 13): 2026-12-20, `GameState::_stamp`; 2026-12-23 (S29), the small
+// records inside a state are `Copy`, so that a state's lists of them are copied as plain bytes.
 //! Game state structures translated from TypeScript
 
 use crate::coords::Coords;
@@ -104,7 +105,7 @@ mod tech_list_deserializer {
 pub type PlayerId = i32;
 
 /// Diplomacy relation state between two players
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiplomacyRelationState {
     #[serde(default)]
@@ -140,7 +141,7 @@ fn is_zero(v: &i32) -> bool {
 }
 
 /// State of a single tile on the map
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TileState {
     pub coords: Coords,
@@ -218,7 +219,7 @@ impl TileState {
 }
 
 /// State of a structure on the map
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StructureState {
     #[serde(rename = "type")]
@@ -228,7 +229,7 @@ pub struct StructureState {
 }
 
 /// State of a resource on the map
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResourceState {
     #[serde(rename = "type")]
@@ -236,7 +237,7 @@ pub struct ResourceState {
 }
 
 /// State of a unit
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnitState {
     pub owner: PlayerId,
@@ -379,7 +380,7 @@ impl CityState {
 }
 
 /// Technology state
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TechnologyState {
     #[serde(rename = "type")]
@@ -391,7 +392,7 @@ pub struct TechnologyState {
 
 /// Last-seen snapshot of a foreign unit, kept in a tribe's fog memory
 /// (see `memory.rs` / notes-memory.md).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemUnit {
     #[serde(rename = "type")]
