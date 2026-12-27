@@ -14,8 +14,8 @@ use crate::mapgen::{MapGenSettings, generate};
 use crate::moves::Move;
 use crate::states::{GameState, PlayerId, TileState, TribeState};
 use crate::types::{
-    AbilityType, CityRewardType, MapSize, MapType, ModeType, MoveType, StructureType, TerrainType,
-    TribeType,
+    AbilityType, CityRewardType, MapSize, MapType, ModeType, MoveType, ShoreMark, StructureType,
+    TerrainType, TribeType,
 };
 
 mod naval;
@@ -229,7 +229,36 @@ pub fn result(game: &Game) -> MatchResult {
     }
 }
 
-/// The acting player's board and public information, with unexplored terrain set to Fog.
+/// The unexplored tiles whose ground the shore lines show `pov` (Polytopia-Bot plan 24, section 3.4). An explored
+/// shallow-water tile draws a light edge on each side that borders land, and none on a side that borders water; ocean
+/// draws no edges, so it shows nothing. As polybots-engine's `generate_shorelines`, the side of (0, 1) toward the
+/// corner (0, 0) is never drawn, so it shows nothing either.
+fn shore_marks(state: &GameState, pov: PlayerId) -> Vec<(i32, ShoreMark)> {
+    let size = state.settings.size;
+    let mut marks = Vec::new();
+    for (&idx, tile) in &state.tiles {
+        if tile.terrain_type != TerrainType::Water || !tile.explorers.contains(&pov) {
+            continue;
+        }
+        let (x, y) = (idx % size, idx / size);
+        let sides = [
+            (y + 1 < size, idx + size),
+            (y > 0 && idx != size, idx - size),
+            (x + 1 < size, idx + 1),
+            (x > 0, idx - 1),
+        ];
+        for (_, side) in sides.into_iter().filter(|(drawn, _)| *drawn) {
+            if let Some(t) = state.tiles.get(&side).filter(|t| !t.explorers.contains(&pov)) {
+                let wet = matches!(t.terrain_type, TerrainType::Water | TerrainType::Ocean);
+                marks.push((side, if wet { ShoreMark::Water } else { ShoreMark::Land }));
+            }
+        }
+    }
+    marks
+}
+
+/// The acting player's board and public information, with unexplored terrain set to Fog. The shore lines of the water the
+/// player has explored still show which of the unexplored tiles beside it are land (`TileState::shore`).
 pub fn observation(game: &Game, pov: PlayerId) -> Game {
     #[cfg(feature = "op-counters")]
     let _span = crate::op_counters::span(crate::op_counters::COPY);
@@ -249,6 +278,7 @@ pub fn observation(game: &Game, pov: PlayerId) -> Game {
             ..GameState::default()
         },
     };
+    let shores = shore_marks(src, pov);
     let state = &mut view.state;
     state.settings._sim_explored.clear();
     state.obscure_fog(pov);
@@ -281,6 +311,11 @@ pub fn observation(game: &Game, pov: PlayerId) -> Game {
                 terrain_type: TerrainType::Fog,
                 ..TileState::default()
             };
+        }
+    }
+    for (idx, mark) in shores {
+        if let Some(tile) = state.tiles.get_mut(&idx) {
+            tile.shore = mark;
         }
     }
     let visible = state

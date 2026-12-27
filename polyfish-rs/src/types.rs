@@ -60,6 +60,27 @@ pub enum TerrainType {
     Fog = 255,
 }
 
+/// What a player knows of an unexplored tile's ground from the shore lines (Polytopia-Bot plan 24, section 3.4): the game
+/// draws a light edge on every side of a shallow-water tile that borders land, whether or not that land is explored.
+/// Set by `research::observation` on tiles that are `TerrainType::Fog`; `None` everywhere else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize_repr, Deserialize_repr, Default)]
+#[repr(u8)]
+pub enum ShoreMark {
+    /// No explored shallow water beside it: land, water or ocean.
+    #[default]
+    None = 0,
+    /// Land: explored shallow water beside it draws its edge there.
+    Land = 1,
+    /// Shallow water or ocean: explored shallow water beside it draws no edge there.
+    Water = 2,
+}
+
+impl ShoreMark {
+    pub fn is_none(&self) -> bool {
+        *self == ShoreMark::None
+    }
+}
+
 /// Technology types
 #[derive(
     Debug,
