@@ -953,8 +953,9 @@ pub fn calculate_pushable_position(state: &GameState, unit: &UnitState) -> Optio
 }
 
 /// mlhcorapi fork (Polytopia-Bot plan 50): the way a pushed unit goes, as in the game (polytopia-sim's `push_occupant`):
-/// the way it faces, or the opposite way for another player's unit, then the neighbouring directions in turn. A ship at
-/// sea lands only if no water tile is free (T3's engine and polybots-engine; polytopia-sim makes no difference).
+/// the way it faces, or the opposite way for another player's unit, then the neighbouring directions in turn, to the
+/// first tile that it can step onto. A ship at sea keeps the first free land tile for last (T3's engine and
+/// polybots-engine; polytopia-sim makes no difference between land and water).
 pub fn pushed_by_facing(state: &GameState, unit: &UnitState) -> Option<i32> {
     let size = state.settings.size;
     let base = crate::actions::facing::chain(state, unit).unwrap_or(
@@ -972,16 +973,13 @@ pub fn pushed_by_facing(state: &GameState, unit: &UnitState) -> Option<i32> {
             continue;
         }
         let idx = ny * size + nx;
-        if at_sea && !water(idx) {
-            // Only the first free one: the game tries no other.
-            if landing.is_none() && get_true_unit_at(state, idx).is_none() {
-                landing = Some(idx);
-            }
-        } else if is_steppable_for_push(state, unit, idx) {
+        if at_sea && landing.is_none() && !water(idx) && get_true_unit_at(state, idx).is_none() {
+            landing = Some(idx);
+        } else if crate::moves::pushed_can_reach(state, unit, idx) {
             return Some(idx);
         }
     }
-    landing.filter(|&idx| is_steppable_for_push(state, unit, idx))
+    landing.filter(|&idx| crate::moves::pushed_can_reach(state, unit, idx))
 }
 
 /// The rule from before the facings were kept: the last move's direction, or a ranged unit's last target.
@@ -1040,6 +1038,7 @@ pub fn pushed_by_last_move(state: &GameState, unit: &UnitState) -> Option<i32> {
     None
 }
 
+/// Where the old rule lets a pushed unit go; the new one asks a step's own rules (`moves::pushed_can_reach`).
 pub fn is_steppable_for_push(state: &GameState, unit: &UnitState, idx: i32) -> bool {
     // Every occupant blocks the push, including unseen units.
     if get_true_unit_at(state, idx).is_some() {

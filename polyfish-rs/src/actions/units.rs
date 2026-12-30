@@ -703,8 +703,9 @@ pub fn step_unit_as(
         .unwrap_or(0);
     let struct_at_dest = get_structure_type_at(state, to_tile_idx);
     let destination = &state.tiles[&to_tile_idx];
-    // Rules v123 (Polytopia-Bot plan 11, row D5): a land unit embarks on a peace partner's Port as on its own (a push or
-    // an advance after a kill only reaches the mover's own Port: `is_steppable_for_push`, `can_advance_onto`).
+    // Rules v123 (Polytopia-Bot plan 11, row D5): a land unit embarks on a peace partner's Port as on its own (an advance
+    // after a kill, or a push by the old rule, only reaches the mover's own Port: `can_advance_onto`,
+    // `is_steppable_for_push`).
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Polaris): a Port on Ice is plain ice; nothing embarks there
     // (polytopia-sim's embark asks for water).
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): a Port on flooded land or Algae counts as on water

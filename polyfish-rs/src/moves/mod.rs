@@ -1845,7 +1845,19 @@ fn is_steppable(
     let Some(tile) = state.tiles.get(&idx).filter(|tile| tile.explorers.contains(&unit.owner)) else {
         return false;
     };
+    may_enter(state, unit, idx, tile, strict, occupied)
+}
 
+/// `is_steppable` for a tile that the unit's player has explored (Polytopia-Bot plan 50: split off for a push).
+#[inline]
+fn may_enter(
+    state: &GameState,
+    unit: &UnitState,
+    idx: i32,
+    tile: &TileState,
+    strict: bool,
+    occupied: Option<&OccupiedTiles>,
+) -> bool {
     let settings = get_unit_setting(unit.unit_type);
 
     let tribe = state.tribes.get(&unit.owner).unwrap();
@@ -1938,6 +1950,53 @@ fn is_steppable(
     }
 
     true
+}
+
+/// mlhcorapi fork (Polytopia-Bot plan 50): whether a pushed unit can go to `to`, a tile next to it. The game asks for a
+/// path of one move there (polytopia-sim's `push_occupant`; T3's engine and polybots-engine do the same): a step's own
+/// rules, on a tile that no unit holds. A bridge that can't be entered from the unit's tile may still be reached by two
+/// steps of half a move, over a road.
+///
+/// The unit's player has explored all the tiles around it. A player's view doesn't say what the other player has
+/// explored, so there this isn't asked.
+pub(crate) fn pushed_can_reach(state: &GameState, unit: &UnitState, to: i32) -> bool {
+    let from = unit.coords.idx;
+    let known = state.tiles.get(&from).is_some_and(|tile| tile.explorers.contains(&unit.owner));
+    let open = |idx: i32| {
+        state.tiles.get(&idx).is_some_and(|tile| {
+            (!known || tile.explorers.contains(&unit.owner)) && may_enter(state, unit, idx, tile, false, None)
+        })
+    };
+    if crate::functions::get_true_unit_at(state, to).is_some()
+        || !may_finish_on(state, unit.owner, has_skill(unit.unit_type, SkillType::Infiltrate), to)
+        || !open(to)
+    {
+        return false;
+    }
+    if !bridge_blocks(state, unit, from, to) {
+        return true;
+    }
+    let skills = &get_unit_setting(unit.unit_type).skills;
+    let rules = StepRules::of(state, unit, skills.contains(&SkillType::Float), skills.contains(&SkillType::Fly));
+    let target = crate::coords::Coords::from_index(to, state.settings.size);
+    adjacent_indices(state.settings.size, from, 1).any(|over| {
+        let at = crate::coords::Coords::from_index(over, state.settings.size);
+        over != to
+            && (at.x - target.x).abs() <= 1
+            && (at.y - target.y).abs() <= 1
+            && open(over)
+            && !bridge_blocks(state, unit, from, over)
+            && !bridge_blocks(state, unit, over, to)
+            && path_step_cost_with(
+                state,
+                unit,
+                &rules,
+                from,
+                over,
+                &mut |i| is_adjacent_to_enemy(state, i, unit.owner, None),
+                &mut |i| is_roadpath_and_usable(state, unit, i),
+            ) < 10
+    })
 }
 
 /// FOW-safe version that takes terrain as a parameter (may be predicted during MCTS)

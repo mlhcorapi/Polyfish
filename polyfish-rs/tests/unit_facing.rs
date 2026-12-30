@@ -420,24 +420,144 @@ fn taken_tiles_are_passed_over_left_then_right() {
     assert_eq!((game.state.tribes[&1].units.len(), game.state.tribes[&1].casualties), (0, 1), "the old rule");
 }
 
+/// Push the unit on (5, 5), say where it goes (`None`: it dies), and take the push back.
+fn pushed_to(game: &mut Game) -> Option<(i32, i32)> {
+    let before = json(&game.state);
+    let owner = get_true_unit_at(&game.state, at(5, 5)).unwrap().owner;
+    let count = game.state.tribes[&owner].units.len();
+    let undo = push_unit(&mut game.state, at(5, 5)).unwrap().undo;
+    // The one unit of its player that stands where none of them stood.
+    let units = &game.state.tribes[&owner].units;
+    let to = (units.len() == count).then(|| {
+        let there = units.iter().find(|u| u.coords.idx != at(5, 5) && !stood(&before, owner, u.coords.idx)).unwrap();
+        (there.coords.x, there.coords.y)
+    });
+    undo(&mut game.state);
+    same(&before, &json(&game.state), "it");
+    to
+}
+
+/// Whether a unit of the player stood on the tile.
+fn stood(before: &serde_json::Value, owner: i32, idx: i32) -> bool {
+    let units = before["tribes"][owner.to_string()]["units"].as_array().unwrap();
+    units.iter().any(|u| u["coords"]["idx"].as_i64() == Some(idx.into()))
+}
+
+fn terrain(game: &mut Game, idx: i32, kind: TerrainType) {
+    game.state.tiles.get_mut(&idx).unwrap().terrain_type = kind;
+}
+
 #[test]
-fn a_ship_at_sea_lands_only_if_no_water_is_free() {
+fn a_ship_at_sea_passes_over_the_first_free_land_tile_only() {
     let mut game = board();
-    know(&mut game, 1, TechnologyType::Sailing);
+    know(&mut game, 1, TechnologyType::Fishing);
     water(&mut game, &[at(5, 5), at(5, 4)]);
     put(&mut game, 1, UnitType::Raft, at(5, 5), N);
     game.state.tribes.get_mut(&1).unwrap().units[0].passenger_type = Some(UnitType::Warrior);
-    let undo = push_unit(&mut game.state, at(5, 5)).unwrap().undo;
-    assert_eq!(get_true_unit_at(&game.state, at(5, 4)).unwrap().unit_type, UnitType::Raft);
-    undo(&mut game.state);
-    put(&mut game, 2, UnitType::Warrior, at(5, 4), N);
-    let undo = push_unit(&mut game.state, at(5, 5)).unwrap().undo;
-    assert_eq!(get_true_unit_at(&game.state, at(5, 6)).unwrap().unit_type, UnitType::Warrior);
-    undo(&mut game.state);
-    // The way it faces is a mountain that its player can't climb: the game tries that one landing and no other.
-    game.state.tiles.get_mut(&at(5, 6)).unwrap().terrain_type = TerrainType::Mountain;
+    // N is kept for last, NW is the next tile: land, and it goes there although (5, 4) is water.
+    assert_eq!(pushed_to(&mut game), Some((4, 6)));
+    terrain(&mut game, at(4, 6), TerrainType::Water);
+    assert_eq!(pushed_to(&mut game), Some((4, 6)));
+    // With NW taken too it is NE's turn.
+    put(&mut game, 1, UnitType::Warrior, at(4, 6), N);
+    assert_eq!(pushed_to(&mut game), Some((6, 6)));
+    // A taken tile isn't the one kept for last: with N taken NW is, so NE comes first.
+    game.state.tribes.get_mut(&1).unwrap().units[1].coords = Coords::from_index(at(5, 6), SIZE);
+    terrain(&mut game, at(4, 6), TerrainType::Field);
+    assert_eq!(pushed_to(&mut game), Some((6, 6)));
+    // If nothing else is left it lands on the tile kept for last, or dies if it can't land there either.
+    game.state.tribes.get_mut(&1).unwrap().units.pop();
+    for (x, y) in [(4, 6), (6, 6), (4, 5), (6, 5), (4, 4), (6, 4), (5, 4)] {
+        terrain(&mut game, at(x, y), TerrainType::Mountain);
+    }
+    assert_eq!(pushed_to(&mut game), Some((5, 6)));
+    terrain(&mut game, at(5, 6), TerrainType::Mountain);
+    assert_eq!(pushed_to(&mut game), None);
+}
+
+#[test]
+fn a_pushed_ship_needs_the_technology_for_the_ocean() {
+    let mut game = board();
+    know(&mut game, 1, TechnologyType::Fishing);
+    water(&mut game, &[at(5, 5), at(4, 6)]);
+    put(&mut game, 1, UnitType::Raft, at(5, 5), N);
+    game.state.tribes.get_mut(&1).unwrap().units[0].passenger_type = Some(UnitType::Warrior);
+    terrain(&mut game, at(5, 6), TerrainType::Ocean);
+    assert_eq!(pushed_to(&mut game), Some((4, 6)));
+    know(&mut game, 1, TechnologyType::Sailing);
+    assert_eq!(pushed_to(&mut game), Some((5, 6)));
+}
+
+#[test]
+fn a_pushed_unit_boards_in_a_port_only_with_fishing() {
+    let mut game = board();
+    water(&mut game, &[at(5, 6)]);
+    game.state.tiles.get_mut(&at(5, 6)).unwrap().owner = 1;
+    let _ = create_structure(&mut game.state, at(5, 6), StructureType::Port, 1);
+    put(&mut game, 1, UnitType::Warrior, at(5, 5), N);
+    assert_eq!(pushed_to(&mut game), Some((4, 6)));
+    know(&mut game, 1, TechnologyType::Fishing);
+    assert_eq!(pushed_to(&mut game), Some((5, 6)));
     let _ = push_unit(&mut game.state, at(5, 5)).unwrap().undo;
-    assert!(game.state.tribes[&1].units.is_empty());
+    assert_eq!(get_true_unit_at(&game.state, at(5, 6)).unwrap().unit_type, UnitType::Raft);
+}
+
+#[test]
+fn a_unit_is_pushed_onto_a_bridge_along_it_or_over_a_road() {
+    let mut game = board();
+    // A bridge on (5, 6) that leads from west to east; the unit stands south of it.
+    water(&mut game, &[at(5, 6), at(5, 7)]);
+    let _ = create_structure(&mut game.state, at(5, 6), StructureType::Bridge, 1);
+    put(&mut game, 1, UnitType::Warrior, at(5, 5), N);
+    assert_eq!(polyfish::moves::build::bridge_span(&game.state, at(5, 6)), 2);
+    assert_eq!(pushed_to(&mut game), Some((4, 6)), "not from its side");
+    // Over a road on (4, 6), which is next to both, it takes two steps of half a move.
+    for idx in [at(5, 5), at(4, 6)] {
+        game.state.tiles.get_mut(&idx).unwrap().has_road = true;
+    }
+    assert_eq!(pushed_to(&mut game), Some((5, 6)), "over a road");
+    // Not through an enemy's zone of control: that ends the move.
+    put(&mut game, 2, UnitType::Warrior, at(3, 7), S);
+    assert_eq!(pushed_to(&mut game), Some((4, 6)), "the road is watched");
+}
+
+#[test]
+fn a_shark_isnt_pushed_onto_land() {
+    let mut game = board();
+    know(&mut game, 1, TechnologyType::Climbing);
+    water(&mut game, &[at(5, 5), at(4, 4)]);
+    put(&mut game, 1, UnitType::Shark, at(5, 5), N);
+    terrain(&mut game, at(5, 6), TerrainType::Mountain);
+    assert_eq!(pushed_to(&mut game), Some((4, 4)));
+}
+
+#[test]
+fn a_cloak_isnt_pushed_onto_an_opponents_city() {
+    let mut game = board();
+    let idx = at(5, 6);
+    game.state.tiles.get_mut(&idx).unwrap().owner = 2;
+    let city = CityState { idx, owner: 2, level: 1, production: 1, ..CityState::default() };
+    game.state.tribes.get_mut(&2).unwrap().cities.push(city);
+    put(&mut game, 1, UnitType::Warrior, at(5, 5), N);
+    assert_eq!(pushed_to(&mut game), Some((5, 6)));
+    game.state.tribes.get_mut(&1).unwrap().units.clear();
+    put(&mut game, 1, UnitType::Cloak, at(5, 5), N);
+    assert_eq!(pushed_to(&mut game), Some((4, 6)));
+}
+
+#[test]
+fn a_pushed_unit_goes_where_its_player_has_been() {
+    let mut game = board();
+    put(&mut game, 2, UnitType::Warrior, at(5, 5), S);
+    game.state.tiles.get_mut(&at(5, 6)).unwrap().explorers.retain(|&p| p != 2);
+    assert_eq!(pushed_to(&mut game), Some((4, 6)));
+    // What the other player has explored isn't in a player's view: there the unit still goes somewhere.
+    game.state.settings._fow = true;
+    let mut view = polyfish::research::observation(&game, 1);
+    assert_eq!(view.state.tiles[&at(5, 5)].explorers.len(), 1);
+    let undo = push_unit(&mut view.state, at(5, 5)).unwrap().undo;
+    assert!(get_true_unit_at(&view.state, at(5, 6)).is_some());
+    undo(&mut view.state);
 }
 
 #[test]
