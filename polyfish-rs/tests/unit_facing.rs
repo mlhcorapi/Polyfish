@@ -170,6 +170,14 @@ fn a_new_unit_faces_the_middle_of_the_map() {
         let _ = spawn_unit(&mut game.state, 1, UnitType::Warrior, at(x, y), false);
         assert_eq!(faces(&game.state, at(x, y)), expected, "({x}, {y})");
     }
+    // The start units of a match, which are there before the rule is switched on.
+    let mut game = board();
+    game.state.settings.facing = false;
+    put(&mut game, 1, UnitType::Warrior, at(3, 3), 0);
+    put(&mut game, 2, UnitType::Rider, at(9, 8), 0);
+    facing::keep(&mut game.state);
+    assert!(game.state.settings.facing);
+    assert_eq!((faces(&game.state, at(3, 3)), faces(&game.state, at(9, 8))), (NE, SW));
     let mut game = board();
     let train = Action::from_move(&SummonMove::new(at(2, 6), UnitType::Warrior)).unwrap();
     played(&mut game, train, |s| assert_eq!(faces(s, at(2, 6)), E));
