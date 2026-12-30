@@ -318,6 +318,15 @@ pub(crate) fn stomp_area(
     // Rules v123 (Polytopia-Bot plan 11, row D3): each player whose unit takes damage suffers a hostile action.
     let mut hit_seats = std::collections::BTreeSet::new();
 
+    // mlhcorapi fork (Polytopia-Bot plan 50): the hits land in reverse order and each turns the stomping unit to its
+    // victim, so it ends facing the first one.
+    if state.settings.facing
+        && let Some(first) = crate::actions::facing::first_hit(state, stomp_targets.iter().map(|&(_, i)| i))
+    {
+        let to_victim = crate::actions::facing::between(state.settings.size, to_tile_idx, first);
+        undos.push(crate::actions::facing::turn(state, unit_owner, unit_idx, to_victim));
+    }
+
     // 2. Application Phase
     for (adj_owner, adj_tile_idx) in stomp_targets {
         // Re-find the unit's current array index since indices shift on removal
@@ -336,6 +345,10 @@ pub(crate) fn stomp_area(
                     adj_unit_idx,
                     effect,
                 ));
+            }
+            if state.settings.facing {
+                let to_stomper = crate::actions::facing::between(state.settings.size, adj_tile_idx, to_tile_idx);
+                undos.push(crate::actions::facing::turn(state, adj_owner, adj_unit_idx, to_stomper));
             }
             // Calculate Damage using combat formula
             let (stomp_damage, unit_died, target_hidden) = {
@@ -559,6 +572,14 @@ pub fn step_unit_as(
 
     let mut undos = Vec::new();
     let _rewards: Option<()> = None; // Stars, task progress
+
+    // mlhcorapi fork (Polytopia-Bot plan 50): the unit faces along the last step of its way. This is the first undo, so it
+    // is the last to run: a stomp below turns the unit again.
+    if state.settings.facing {
+        let from = path.len().checked_sub(2).map_or(old_tile_idx, |i| path[i]);
+        let along = crate::actions::facing::between(map_size, from, to_tile_idx);
+        undos.push(crate::actions::facing::turn(state, unit_owner, unit_idx, along));
+    }
 
     let tiles_to_reveal = if let Some(tribe) = state.tribes.get(&unit_owner) {
         if let Some(unit) = tribe.units.get(unit_idx) {
@@ -1253,6 +1274,15 @@ pub fn attack_unit(
         }));
     }
 
+    // mlhcorapi fork (Polytopia-Bot plan 50): the two units turn to each other.
+    if state.settings.facing {
+        let size = state.settings.size;
+        let to_defender = crate::actions::facing::between(size, atk_coords, def_coords);
+        let to_attacker = crate::actions::facing::between(size, def_coords, atk_coords);
+        undos.push(crate::actions::facing::turn(state, attacker_owner, attacker_idx, to_defender));
+        undos.push(crate::actions::facing::turn(state, defender_owner, defender_idx, to_attacker));
+    }
+
     // Apply damage to defender
     let def_damage = result.attack_damage;
 
@@ -1329,6 +1359,18 @@ pub fn attack_unit(
     // bombers did not have splash skill
     if atk_skills.contains(&SkillType::Splash) {
         let adjacent_tiles = crate::functions::get_adjacent_indices(state, def_coords, 1);
+        // mlhcorapi fork (Polytopia-Bot plan 50): the hits land in reverse order and each turns the attacker to its
+        // victim, so it ends facing the first one.
+        if state.settings.facing && !atk_skills.contains(&SkillType::Poison) {
+            let hit = adjacent_tiles.iter().copied().filter(|&i| {
+                crate::functions::get_true_enemy_at(state, i, attacker_owner)
+                    .is_some_and(|u| !crate::functions::is_protected(state, attacker_owner, u.owner))
+            });
+            if let Some(first) = crate::actions::facing::first_hit(state, hit) {
+                let to_victim = crate::actions::facing::between(state.settings.size, atk_coords, first);
+                undos.push(crate::actions::facing::turn(state, attacker_owner, attacker_idx, to_victim));
+            }
+        }
 
         for adj_idx in adjacent_tiles {
             // Find enemy at this tile
@@ -1379,6 +1421,11 @@ pub fn attack_unit(
                     .and_then(|t| t.units.iter().position(|u| u.coords.idx == adj_idx));
 
                 if let Some(adj_unit_idx) = current_adj_unit_idx {
+                    if state.settings.facing {
+                        let size = state.settings.size;
+                        let to_attacker = crate::actions::facing::between(size, adj_idx, atk_coords);
+                        undos.push(crate::actions::facing::turn(state, adj_owner, adj_unit_idx, to_attacker));
+                    }
                     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Cymanti): each splash hit is an attack on its
                     // victim, which loses Boosted, Swift and Bubble (polytopia-sim's `perform_attack`).
                     for effect in [UnitEffect::Boosted, UnitEffect::Swift, UnitEffect::Bubble] {
@@ -1606,6 +1653,10 @@ pub fn attack_unit(
 
         let atk_damage = result.defense_damage;
         if atk_damage > 0.0 && can_retaliate {
+            if state.settings.facing {
+                let to_defender = crate::actions::facing::between(state.settings.size, atk_coords, def_coords);
+                undos.push(crate::actions::facing::turn(state, attacker_owner, attacker_idx, to_defender));
+            }
             // Fog memory: attacker remembers taking retaliation here (real moves only).
             if state.settings._are_you_sure {
                 undos.push(crate::memory::note_attacked(
@@ -1948,6 +1999,18 @@ pub fn push_unit(state: &mut GameState, tile_idx: i32) -> Result<crate::moves::M
         (unit.owner, idx)
     };
 
+    // mlhcorapi fork (Polytopia-Bot plan 50): another player's hidden unit comes into view before it is pushed (T3's
+    // engine and polybots-engine), unless the two are at peace.
+    let mover = state.settings.current_player_turn_id;
+    let undo_reveal = if state.settings.facing
+        && unit_owner != mover
+        && !crate::functions::is_at_peace(state, mover, unit_owner)
+    {
+        crate::actions::try_remove_effect(state, unit_owner, unit_idx, UnitEffect::Invisible)
+    } else {
+        Box::new(|_: &mut GameState| {}) as UndoCallback
+    };
+
     let unit = get_true_unit_at(state, tile_idx).unwrap();
     let old_moved = unit.moved;
     let old_attacked = unit.attacked;
@@ -1967,8 +2030,10 @@ pub fn push_unit(state: &mut GameState, tile_idx: i32) -> Result<crate::moves::M
         let undo = step_unit_as(state, unit_owner, unit_idx, dest_idx, true, true);
         undo_push = undo;
     } else {
-        // If no valid position, unit dies (is squashed)
-        undo_push = remove_unit(state, unit_owner, unit_idx, None, None);
+        // If no valid position, unit dies (is squashed). With the facings kept it is no casualty of its player
+        // (Polytopia-Bot plan 50; polytopia-sim and polybots-engine).
+        let casualty = !state.settings.facing;
+        undo_push = remove_unit_counted(state, unit_owner, unit_idx, None, None, casualty);
     }
 
     // log the move
@@ -1990,6 +2055,7 @@ pub fn push_unit(state: &mut GameState, tile_idx: i32) -> Result<crate::moves::M
                 unit.attacked = old_attacked;
             }
         }
+        undo_reveal(s);
     });
 
     Ok(MoveResult {
@@ -2016,7 +2082,7 @@ pub fn spawn_unit(
         unit_type,
         health: settings.health,
         prev_coords: Coords::invalid(),
-        direction: 0,
+        direction: if state.settings.facing { crate::actions::facing::of_new_unit(map_size, tile_idx) } else { 0 },
         flipped: false,
         veteran: false,
         kills: 0,
@@ -2361,6 +2427,13 @@ pub fn infiltrate_city(
                 state, def_owner, def_idx, effect,
             ));
         }
+        // mlhcorapi fork (Polytopia-Bot plan 50): this attack has no origin, tile (-1, -1), and the unit turns to it.
+        if state.settings.facing {
+            let size = state.settings.size;
+            let to_nowhere =
+                crate::actions::facing::of_vector(-1 - target_city_idx % size, -1 - target_city_idx / size);
+            undos.push(crate::actions::facing::turn(state, def_owner, def_idx, to_nowhere));
+        }
         if dead {
             undos.push(remove_unit(state, def_owner, def_idx, None, None));
             if let Some(tribe) = state.tribes.get_mut(&unit_owner) {
@@ -2411,6 +2484,10 @@ pub fn infiltrate_city(
         };
         if let Ok(res) = summon_unit(state, kind, at, false, true) {
             undos.push(res.undo);
+            if state.settings.facing {
+                let to_city = crate::actions::facing::between(state.settings.size, at, target_city_idx);
+                undos.push(crate::actions::facing::turn_at(state, at, to_city));
+            }
         }
     }
 
@@ -2428,29 +2505,11 @@ pub fn steps_onto_poison(state: &GameState, owner: PlayerId, unit_type: UnitType
         && !has_skill(unit_type, SkillType::Fly)
 }
 
-/// The facing from `from` to `to` (polytopia-sim's `direction_of`): SW, W, NW, N, NE, E, SE, S as 0 to 7 for a step,
-/// 8 for none, and the nearest of the eight for a longer vector (`direction_from_vector`).
 fn direction_of(state: &GameState, from: i32, to: i32) -> i32 {
-    let size = state.settings.size;
-    let (dx, dy) = (to % size - from % size, to / size - from / size);
-    if dx.abs().max(dy.abs()) < 2 {
-        return DIRECTIONS.iter().position(|&d| d == (dx, dy)).map_or(8, |d| d as i32);
-    }
-    let mut best = 0;
-    let mut dir = 0;
-    for (d, &(ex, ey)) in DIRECTIONS.iter().enumerate() {
-        let weight = if ex * ex + ey * ey == 1 { 0x571 } else { 0x3d9 };
-        let value = (ex * dx + ey * dy) * weight;
-        if value > best {
-            best = value;
-            dir = d as i32;
-        }
-    }
-    dir
+    crate::actions::facing::between(state.settings.size, from, to)
 }
 
-/// polytopia-sim's direction deltas, indexed by facing.
-const DIRECTIONS: [(i32, i32); 8] = [(-1, -1), (-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1)];
+use crate::actions::facing::DIRECTIONS;
 
 /// The tiles of a unit's tail, its own first (unit index, tile).
 fn chain_tiles(state: &GameState, owner: PlayerId, head: usize) -> Vec<(usize, i32)> {
@@ -2476,7 +2535,9 @@ fn eat(state: &mut GameState, owner: PlayerId, head: usize, origin: i32, target:
     let Some(&(tail, tail_tile)) = chain.last() else {
         return Box::new(|_| {});
     };
-    let facing = if tail == head {
+    let facing = if state.settings.facing {
+        state.tribes[&owner].units[tail].direction
+    } else if tail == head {
         direction_of(state, origin, target)
     } else {
         match before.iter().find(|&&(i, _)| i == tail) {
@@ -2771,7 +2832,18 @@ pub fn convert_by_attack(
     target_tile: i32,
 ) -> Result<UndoCallback, String> {
     let converter_tile = state.tribes[&converter_owner].units[converter_idx].coords.idx;
-    let mut undos: Vec<UndoCallback> = vec![convert_unit(state, converter_tile, target_tile)?];
+    let mut undos: Vec<UndoCallback> = Vec::new();
+    // mlhcorapi fork (Polytopia-Bot plan 50): the conversion is an attack without damage, so the two turn to each other.
+    if state.settings.facing {
+        undos.push(crate::actions::facing::face_each_other(state, converter_tile, target_tile));
+    }
+    match convert_unit(state, converter_tile, target_tile) {
+        Ok(undo) => undos.push(undo),
+        Err(e) => {
+            crate::actions::chain_undos(undos)(state);
+            return Err(e);
+        }
+    }
 
     let converter = &mut state.tribes.get_mut(&converter_owner).unwrap().units[converter_idx];
     let (old_moved, old_attacked) = (converter.moved, converter.attacked);

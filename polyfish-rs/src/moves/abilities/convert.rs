@@ -30,9 +30,21 @@ impl Move for ConvertMove {
     ) -> Result<MoveResult, String> {
         // Rules v123 (Polytopia-Bot plan 11, row E7): a conversion deals no damage, so it does not reset the
         // Pacifist task. Row U8: `convert_unit` counts the conversion for the Cymanti task.
-        let undo = crate::actions::units::convert_unit(state, self.src_index, self.target_index)?;
+        // mlhcorapi fork (Polytopia-Bot plan 50): the conversion is an attack without damage, so the two turn to each
+        // other first.
+        let mut undos = Vec::new();
+        if state.settings.facing {
+            undos.push(crate::actions::facing::face_each_other(state, self.src_index, self.target_index));
+        }
+        match crate::actions::units::convert_unit(state, self.src_index, self.target_index) {
+            Ok(undo) => undos.push(undo),
+            Err(e) => {
+                crate::actions::chain_undos(undos)(state);
+                return Err(e);
+            }
+        }
         Ok(MoveResult {
-            undo,
+            undo: crate::actions::chain_undos(undos),
             rewards: None,
         })
     }
