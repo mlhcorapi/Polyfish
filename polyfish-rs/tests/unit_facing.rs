@@ -288,6 +288,19 @@ fn boarding_and_landing_turn_a_unit_as_any_move_does() {
 }
 
 #[test]
+fn a_tentacle_hit_turns_both_units_to_each_other() {
+    let mut game = board();
+    put(&mut game, 1, UnitType::Rider, at(4, 4), S);
+    hardy(&mut game, 1);
+    put(&mut game, 2, UnitType::Jelly, at(7, 5), N);
+    let _ = polyfish::actions::tentacles::update_tentacles(&mut game.state);
+    played(&mut game, step(at(4, 4), at(6, 4)), |s| {
+        assert!(get_true_unit_at(s, at(6, 4)).unwrap().health < 100.0, "it was hit");
+        assert_eq!((faces(s, at(6, 4)), faces(s, at(7, 5))), (NE, SW));
+    });
+}
+
+#[test]
 fn an_explosion_leaves_its_victims_without_a_facing() {
     let mut game = board();
     put(&mut game, 1, UnitType::Doomux, at(4, 4), S);

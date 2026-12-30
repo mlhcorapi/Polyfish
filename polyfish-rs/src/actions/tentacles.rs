@@ -153,6 +153,10 @@ pub fn land_tentacle_hit(state: &mut GameState, to: i32, hit: TentacleHit) -> (U
     };
     let mut undos = Vec::new();
     let hitter = crate::actions::flood::unit_slot(state, hit.from);
+    // mlhcorapi fork (Polytopia-Bot plan 50): like any attack, the hit turns the two units to each other.
+    if state.settings.facing {
+        undos.push(crate::actions::facing::face_each_other(state, hit.from, to));
+    }
     if let Some((h_owner, h_slot)) = hitter {
         undos.push(crate::actions::try_remove_effect(
             state,
