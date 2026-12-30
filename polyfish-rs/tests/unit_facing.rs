@@ -8,10 +8,12 @@ use polyfish::actions::facing;
 use polyfish::actions::units::{infiltrate_city, push_unit, spawn_unit};
 use polyfish::functions::get_true_unit_at;
 use polyfish::game::Game;
+use polyfish::actions::structure::create_structure;
+use polyfish::moves::abilities::ExplodeMove;
 use polyfish::moves::{AttackMove, RewardMove, StepMove, SummonMove};
 use polyfish::states::{CityState, DiplomacyRelationState, GameState, TechnologyState, TileState, TribeState};
 use polyfish::types::{
-    CityRewardType, MapSize, MapType, TechnologyType, TerrainType, TribeType, UnitEffect, UnitType,
+    CityRewardType, MapSize, MapType, StructureType, TechnologyType, TerrainType, TribeType, UnitEffect, UnitType,
 };
 use polyfish::{Action, Coords, TurnRotation};
 use rand::rngs::StdRng;
@@ -252,6 +254,40 @@ fn a_stomp_turns_its_victims_and_leaves_the_ship_facing_the_first() {
         // The first is (5, 6), west of the other two.
         assert_eq!(faces(s, at(5, 5)), N);
         assert_eq!((faces(s, at(6, 4)), faces(s, at(6, 6)), faces(s, at(5, 6))), (NW, SW, S));
+    });
+}
+
+#[test]
+fn boarding_and_landing_turn_a_unit_as_any_move_does() {
+    let mut game = board();
+    know(&mut game, 1, TechnologyType::Fishing);
+    water(&mut game, &[at(5, 5), at(5, 4)]);
+    game.state.tiles.get_mut(&at(5, 5)).unwrap().owner = 1;
+    let _ = create_structure(&mut game.state, at(5, 5), StructureType::Port, 1);
+    put(&mut game, 1, UnitType::Warrior, at(4, 6), N);
+    played(&mut game, step(at(4, 6), at(5, 5)), |s| {
+        let ship = get_true_unit_at(s, at(5, 5)).unwrap();
+        assert_eq!((ship.unit_type, ship.direction), (UnitType::Raft, SE));
+    });
+    let mut game = board();
+    water(&mut game, &[at(5, 5), at(5, 4)]);
+    put(&mut game, 1, UnitType::Raft, at(5, 5), N);
+    game.state.tribes.get_mut(&1).unwrap().units[0].passenger_type = Some(UnitType::Warrior);
+    played(&mut game, step(at(5, 5), at(6, 5)), |s| {
+        let landed = get_true_unit_at(s, at(6, 5)).unwrap();
+        assert_eq!((landed.unit_type, landed.direction), (UnitType::Warrior, E));
+    });
+}
+
+#[test]
+fn an_explosion_leaves_its_victims_without_a_facing() {
+    let mut game = board();
+    put(&mut game, 1, UnitType::Doomux, at(4, 4), S);
+    game.state.tribes.get_mut(&1).unwrap().units[0].created_turn = 4;
+    put(&mut game, 2, UnitType::Giant, at(5, 5), N);
+    put(&mut game, 2, UnitType::Giant, at(6, 6), N);
+    played(&mut game, Action::from_move(&ExplodeMove::new(at(4, 4))).unwrap(), |s| {
+        assert_eq!((faces(s, at(5, 5)), faces(s, at(6, 6))), (NONE, N));
     });
 }
 
