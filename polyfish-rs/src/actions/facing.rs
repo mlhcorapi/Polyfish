@@ -31,9 +31,13 @@ pub(crate) fn between(size: i32, from: i32, to: i32) -> i32 {
     of_vector(dx, dy)
 }
 
-/// A new unit faces the middle of the map.
-pub(crate) fn of_new_unit(size: i32, at: i32) -> i32 {
+fn toward_the_middle(size: i32, at: i32) -> i32 {
     of_vector(size / 2 - at % size, size / 2 - at / size)
+}
+
+/// How a new unit on `at` faces: the middle of the map, or not at all while the facings are not kept.
+pub fn of_new_unit(state: &GameState, at: i32) -> i32 {
+    if state.settings.facing { toward_the_middle(state.settings.size, at) } else { 0 }
 }
 
 /// The first of the tiles hit round a unit, in the game's order: from west to east, and from south to north in a column.
@@ -99,9 +103,7 @@ pub(crate) fn chain(state: &GameState, unit: &UnitState) -> Option<i32> {
 pub fn keep(state: &mut GameState) {
     state.settings.facing = true;
     let size = state.settings.size;
-    for tribe in state.tribes.values_mut() {
-        for unit in &mut tribe.units {
-            unit.direction = of_new_unit(size, unit.coords.idx);
-        }
+    for unit in state.tribes.values_mut().flat_map(|t| &mut t.units) {
+        unit.direction = toward_the_middle(size, unit.coords.idx);
     }
 }

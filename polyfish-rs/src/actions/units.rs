@@ -2082,7 +2082,7 @@ pub fn spawn_unit(
         unit_type,
         health: settings.health,
         prev_coords: Coords::invalid(),
-        direction: if state.settings.facing { crate::actions::facing::of_new_unit(map_size, tile_idx) } else { 0 },
+        direction: crate::actions::facing::of_new_unit(state, tile_idx),
         flipped: false,
         veteran: false,
         kills: 0,
