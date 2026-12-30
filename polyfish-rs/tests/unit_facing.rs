@@ -551,13 +551,25 @@ fn a_pushed_unit_goes_where_its_player_has_been() {
     put(&mut game, 2, UnitType::Warrior, at(5, 5), S);
     game.state.tiles.get_mut(&at(5, 6)).unwrap().explorers.retain(|&p| p != 2);
     assert_eq!(pushed_to(&mut game), Some((4, 6)));
-    // What the other player has explored isn't in a player's view: there the unit still goes somewhere.
+    // What the other player has explored and researched isn't in a player's view: there its units still go somewhere, a
+    // ship on by water.
     game.state.settings._fow = true;
-    let mut view = polyfish::research::observation(&game, 1);
-    assert_eq!(view.state.tiles[&at(5, 5)].explorers.len(), 1);
-    let undo = push_unit(&mut view.state, at(5, 5)).unwrap().undo;
-    assert!(get_true_unit_at(&view.state, at(5, 6)).is_some());
-    undo(&mut view.state);
+    for ship in [false, true] {
+        if ship {
+            game.state.tribes.get_mut(&2).unwrap().units.clear();
+            know(&mut game, 2, TechnologyType::Fishing);
+            water(&mut game, &[at(5, 5), at(4, 6)]);
+            put(&mut game, 2, UnitType::Raft, at(5, 5), S);
+            game.state.tribes.get_mut(&2).unwrap().units[0].passenger_type = Some(UnitType::Warrior);
+        }
+        let mut view = polyfish::research::observation(&game, 1);
+        assert_eq!(view.state.tiles[&at(5, 5)].explorers.len(), 1);
+        assert!(view.state.tribes[&2].tech_vanilla.is_empty());
+        let to = if ship { at(4, 6) } else { at(5, 6) };
+        let undo = push_unit(&mut view.state, at(5, 5)).unwrap().undo;
+        assert!(get_true_unit_at(&view.state, to).is_some());
+        undo(&mut view.state);
+    }
 }
 
 #[test]

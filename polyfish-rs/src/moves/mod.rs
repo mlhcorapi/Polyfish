@@ -1845,19 +1845,7 @@ fn is_steppable(
     let Some(tile) = state.tiles.get(&idx).filter(|tile| tile.explorers.contains(&unit.owner)) else {
         return false;
     };
-    may_enter(state, unit, idx, tile, strict, occupied)
-}
 
-/// `is_steppable` for a tile that the unit's player has explored (Polytopia-Bot plan 50: split off for a push).
-#[inline]
-fn may_enter(
-    state: &GameState,
-    unit: &UnitState,
-    idx: i32,
-    tile: &TileState,
-    strict: bool,
-    occupied: Option<&OccupiedTiles>,
-) -> bool {
     let settings = get_unit_setting(unit.unit_type);
 
     let tribe = state.tribes.get(&unit.owner).unwrap();
@@ -1957,16 +1945,15 @@ fn may_enter(
 /// rules, on a tile that no unit holds. A bridge that can't be entered from the unit's tile may still be reached by two
 /// steps of half a move, over a road.
 ///
-/// The unit's player has explored all the tiles around it. A player's view doesn't say what the other player has
-/// explored, so there this isn't asked.
+/// A player's view doesn't say what the other player has explored or researched, so there the old rule's looser test has to
+/// serve for the other player's units.
 pub(crate) fn pushed_can_reach(state: &GameState, unit: &UnitState, to: i32) -> bool {
     let from = unit.coords.idx;
-    let known = state.tiles.get(&from).is_some_and(|tile| tile.explorers.contains(&unit.owner));
-    let open = |idx: i32| {
-        state.tiles.get(&idx).is_some_and(|tile| {
-            (!known || tile.explorers.contains(&unit.owner)) && may_enter(state, unit, idx, tile, false, None)
-        })
-    };
+    // A unit's player has always explored the tile that it stands on.
+    if state.tiles.get(&from).is_none_or(|tile| !tile.explorers.contains(&unit.owner)) {
+        return crate::functions::is_steppable_for_push(state, unit, to);
+    }
+    let open = |idx: i32| is_steppable(state, unit, idx, false, None);
     if crate::functions::get_true_unit_at(state, to).is_some()
         || !may_finish_on(state, unit.owner, has_skill(unit.unit_type, SkillType::Infiltrate), to)
         || !open(to)
