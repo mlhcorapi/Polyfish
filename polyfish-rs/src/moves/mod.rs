@@ -1940,6 +1940,52 @@ fn is_steppable(
     true
 }
 
+/// mlhcorapi fork (Polytopia-Bot plan 50): whether a pushed unit can go to `to`, a tile next to it. The game asks for a
+/// path of one move there (polytopia-sim's `push_occupant`; T3's engine and polybots-engine do the same): a step's own
+/// rules, on a tile that no unit holds. A bridge that can't be entered from the unit's tile may still be reached by two
+/// steps of half a move, over a road.
+///
+/// A player's view doesn't say what the other player has explored or researched, so there the old rule's looser test has to
+/// serve for the other player's units.
+pub(crate) fn pushed_can_reach(state: &GameState, unit: &UnitState, to: i32) -> bool {
+    let from = unit.coords.idx;
+    // A unit's player has always explored the tile that it stands on.
+    if state.tiles.get(&from).is_none_or(|tile| !tile.explorers.contains(&unit.owner)) {
+        return crate::functions::is_steppable_for_push(state, unit, to);
+    }
+    let open = |idx: i32| is_steppable(state, unit, idx, false, None);
+    if crate::functions::get_true_unit_at(state, to).is_some()
+        || !may_finish_on(state, unit.owner, has_skill(unit.unit_type, SkillType::Infiltrate), to)
+        || !open(to)
+    {
+        return false;
+    }
+    if !bridge_blocks(state, unit, from, to) {
+        return true;
+    }
+    let skills = &get_unit_setting(unit.unit_type).skills;
+    let rules = StepRules::of(state, unit, skills.contains(&SkillType::Float), skills.contains(&SkillType::Fly));
+    let target = crate::coords::Coords::from_index(to, state.settings.size);
+    adjacent_indices(state.settings.size, from, 1).any(|over| {
+        let at = crate::coords::Coords::from_index(over, state.settings.size);
+        over != to
+            && (at.x - target.x).abs() <= 1
+            && (at.y - target.y).abs() <= 1
+            && open(over)
+            && !bridge_blocks(state, unit, from, over)
+            && !bridge_blocks(state, unit, over, to)
+            && path_step_cost_with(
+                state,
+                unit,
+                &rules,
+                from,
+                over,
+                &mut |i| is_adjacent_to_enemy(state, i, unit.owner, None),
+                &mut |i| is_roadpath_and_usable(state, unit, i),
+            ) < 10
+    })
+}
+
 /// FOW-safe version that takes terrain as a parameter (may be predicted during MCTS)
 fn is_navigationable_terrain(
     state: &GameState,

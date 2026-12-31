@@ -291,6 +291,9 @@ impl AttackMove {
 fn bare_drench(state: &mut GameState, owner: crate::PlayerId, from: i32, target: i32) -> crate::actions::UndoCallback {
     use crate::types::{SkillType, UnitEffect};
     let mut undos = Vec::new();
+    if state.settings.facing {
+        undos.push(crate::actions::facing::face_each_other(state, from, target));
+    }
     if let Some((v_owner, v_slot)) = crate::actions::flood::unit_slot(state, target) {
         for effect in [UnitEffect::Boosted, UnitEffect::Swift, UnitEffect::Bubble] {
             undos.push(crate::actions::try_remove_effect(state, v_owner, v_slot, effect));

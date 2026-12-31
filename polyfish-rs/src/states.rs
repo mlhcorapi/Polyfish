@@ -532,6 +532,11 @@ pub struct GameSettings {
     /// as in training's one-on-one games; while it is off a waiting offer can only be declined (T3's `no_peace`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub peace_offers: bool,
+    /// mlhcorapi fork (Polytopia-Bot plan 50): the engine keeps the way every unit faces (`UnitState::direction`) and a
+    /// pushed unit goes that way, as in the game. Off by default: then nothing writes a direction and a push goes by
+    /// `prev_coords` and `last_attack_coords`, as in games and saves from before the rule.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub facing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub research: Option<crate::research::MatchConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -600,6 +605,7 @@ impl Default for GameSettings {
             win_by_capital: false,
             win_by_extermination: false,
             peace_offers: false,
+            facing: false,
             research: None,
             might_winner: None,
             _last_player_turn_id: 0,

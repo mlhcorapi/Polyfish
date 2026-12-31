@@ -162,6 +162,9 @@ fn explode_one(
         for effect in [UnitEffect::Boosted, UnitEffect::Swift, UnitEffect::Bubble] {
             undos.push(crate::actions::try_remove_effect(state, victim_owner, vi, effect));
         }
+        if state.settings.facing {
+            undos.push(crate::actions::facing::turn(state, victim_owner, vi, 8));
+        }
         let health = state.tribes[&victim_owner].units[vi].health;
         if damage < health {
             let tribe = state.tribes.get_mut(&victim_owner).unwrap();

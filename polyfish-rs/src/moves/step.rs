@@ -77,6 +77,16 @@ impl Move for StepMove {
                     crate::types::UnitEffect::Invisible,
                 );
 
+                // mlhcorapi fork (Polytopia-Bot plan 50): it turns to the unit it bumped into.
+                let undo_reveal = if state.settings.facing {
+                    let to_it =
+                        crate::actions::facing::between(state.settings.size, self.src_index, self.target_index);
+                    let turned = crate::actions::facing::turn(state, unit_owner, unit_idx, to_it);
+                    crate::actions::chain_undos(vec![undo_reveal, turned])
+                } else {
+                    undo_reveal
+                };
+
                 // Rules v123 (Polytopia-Bot plan 11, row U15): the mover stays where it is and keeps its move (T3's
                 // `core::move_adjacent`); Polyfish used to end its turn. The game's meeting check follows the action.
                 return Ok(MoveResult {
