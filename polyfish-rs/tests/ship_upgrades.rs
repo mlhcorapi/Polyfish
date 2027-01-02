@@ -157,15 +157,16 @@ fn other_marks_stay_through_an_upgrade() {
 }
 
 /// A Skate unit without Dash has only moved while it stays on ice. A step that ends off the ice spends its attack, also if the unit then
-/// freezes the tile under it, as a Mooni does.
+/// freezes the water under it, as a Mooni does on a bridge.
 #[test]
 fn a_skater_that_leaves_the_ice_has_no_attack_left() {
-    let ways = [(UnitType::IceFortress, at(6, 5), true), (UnitType::IceFortress, at(5, 6), false), (UnitType::Mooni, at(6, 5), true), (UnitType::Mooni, at(5, 6), false)];
-    for (kind, target, only_moved) in ways {
+    let (fortress, mooni) = (UnitType::IceFortress, UnitType::Mooni);
+    for (kind, target, only_moved) in [(fortress, at(6, 5), true), (fortress, at(5, 6), false), (mooni, at(6, 5), true), (mooni, at(4, 5), false)] {
         let mut game = board();
-        for (idx, terrain) in [(at(5, 5), TerrainType::Ice), (at(6, 5), TerrainType::Ice), (at(5, 6), TerrainType::Field)] {
+        for (idx, terrain) in [(at(5, 5), TerrainType::Ice), (at(6, 5), TerrainType::Ice), (at(5, 6), TerrainType::Field), (at(4, 5), TerrainType::Water)] {
             game.state.tiles.get_mut(&idx).unwrap().terrain_type = terrain;
         }
+        let _ = create_structure(&mut game.state, at(4, 5), StructureType::Bridge, 1);
         put(&mut game, 1, kind, at(5, 5));
         played(&mut game, &[step(at(5, 5), target)], &|g| {
             let u = on(&g.state, target);
