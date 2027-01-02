@@ -79,6 +79,7 @@ impl Move for DisembarkMove {
         unit.passenger_type = None;
         unit.moved = true;
         unit.attacked = true;
+        unit.stepped = false;
         let after = crate::score::get_unit_score(unit);
         debug_assert_eq!(after, get_unit_setting(new_type).cost * 5);
         let delta = after - before;
@@ -91,6 +92,7 @@ impl Move for DisembarkMove {
                     u.passenger_type = old.passenger_type;
                     u.moved = old.moved;
                     u.attacked = old.attacked;
+                    u.stepped = old.stepped;
                 }
             }
         });
