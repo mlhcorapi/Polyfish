@@ -150,6 +150,7 @@ pub fn freeze_unit(state: &mut GameState, player: PlayerId, idx: i32) -> UndoCal
     let mut undos = vec![crate::actions::diplomacy::hostile(state, owner)];
     if let Some(unit) = state.tribes.get_mut(&owner).and_then(|t| t.units.get_mut(slot)) {
         let (moved, attacked, frozen) = (unit.moved, unit.attacked, unit.effects.contains(&UnitEffect::Frozen));
+        let stepped = std::mem::take(&mut unit.stepped);
         unit.moved = true;
         unit.attacked = true;
         unit.effects.insert(UnitEffect::Frozen);
@@ -157,6 +158,7 @@ pub fn freeze_unit(state: &mut GameState, player: PlayerId, idx: i32) -> UndoCal
             if let Some(unit) = s.tribes.get_mut(&owner).and_then(|t| t.units.get_mut(slot)) {
                 unit.moved = moved;
                 unit.attacked = attacked;
+                unit.stepped = stepped;
                 if !frozen {
                     unit.effects.remove(&UnitEffect::Frozen);
                 }
