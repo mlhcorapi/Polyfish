@@ -174,6 +174,7 @@ pub fn end_unit_turn(state: &mut GameState, owner: PlayerId, unit_idx: usize) ->
         if let Some(unit) = tribe.units.get_mut(unit_idx) {
             let old_moved = unit.moved;
             let old_attacked = unit.attacked;
+            let old_stepped = std::mem::take(&mut unit.stepped);
 
             unit.moved = true;
             unit.attacked = true;
@@ -183,6 +184,7 @@ pub fn end_unit_turn(state: &mut GameState, owner: PlayerId, unit_idx: usize) ->
                     if let Some(unit) = tribe.units.get_mut(unit_idx) {
                         unit.moved = old_moved;
                         unit.attacked = old_attacked;
+                        unit.stepped = old_stepped;
                     }
                 }
             });
@@ -198,6 +200,7 @@ pub fn start_unit_turn(state: &mut GameState, owner: PlayerId, unit_idx: usize) 
             let old_moved = unit.moved;
             let old_attacked = unit.attacked;
             let old_attacks_performed = unit.attacks_performed;
+            let old_stepped = std::mem::take(&mut unit.stepped);
 
             unit.moved = false;
             unit.attacked = false;
@@ -209,6 +212,7 @@ pub fn start_unit_turn(state: &mut GameState, owner: PlayerId, unit_idx: usize) 
                         unit.moved = old_moved;
                         unit.attacked = old_attacked;
                         unit.attacks_performed = old_attacks_performed;
+                        unit.stepped = old_stepped;
                     }
                 }
             });

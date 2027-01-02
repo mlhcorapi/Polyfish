@@ -106,6 +106,7 @@ pub fn remove_unit_counted(
                 let old_created = child.created_turn;
                 let old_moved = child.moved;
                 let old_attacked = child.attacked;
+                let old_stepped = child.stepped;
                 let score_before = crate::score::get_unit_score(child);
 
                 // Promote segment to Centipede
@@ -135,6 +136,7 @@ pub fn remove_unit_counted(
                 if version >= 123 {
                     child.moved = removed_unit.moved;
                     child.attacked = removed_unit.attacked;
+                    child.stepped = removed_unit.stepped;
                 }
                 // Clear parent link since head is gone
                 child.parent_unit_idx = None;
@@ -153,6 +155,7 @@ pub fn remove_unit_counted(
                             c.created_turn = old_created;
                             c.moved = old_moved;
                             c.attacked = old_attacked;
+                            c.stepped = old_stepped;
                         }
                         tribe.score -= score_delta;
                     }
@@ -493,6 +496,7 @@ pub fn step_unit_as(
         old_tile_idx,
         old_moved,
         old_attacked,
+        old_stepped,
         old_type,
         old_passenger,
         old_prev_coords,
@@ -522,6 +526,7 @@ pub fn step_unit_as(
             unit.coords.idx,
             unit.moved,
             unit.attacked,
+            unit.stepped,
             unit.unit_type,
             unit.passenger_type,
             unit.prev_coords,
@@ -561,6 +566,7 @@ pub fn step_unit_as(
             if exhaust {
                 unit.moved = true;
                 unit.attacked = true;
+                unit.stepped = false;
             }
         }
     }
@@ -811,6 +817,7 @@ pub fn step_unit_as(
         if let Some(unit) = state.tribes.get_mut(&unit_owner).and_then(|t| t.units.get_mut(unit_idx)) {
             unit.moved = true;
             unit.attacked = true;
+            unit.stepped = false;
         }
     }
 
@@ -842,6 +849,7 @@ pub fn step_unit_as(
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Elyrion): a unit that grows and lands more than two turns after it
     // was made grows up at once, a free upgrade to its next stage if the owner has that unit unlocked (polytopia-sim's
     // `disembark`; on board it does not grow at the end of the turn, `grow_units`).
+    let mut undo_growth: Option<UndoCallback> = None;
     if let Some(land_unit_type) = disembark {
         let now = state.settings.turn;
         let created = state.tribes[&unit_owner].units[unit_idx].created_turn;
@@ -849,9 +857,9 @@ pub fn step_unit_as(
             && now - created > 2
             && crate::moves::upgrade::upgrade_unlocked(&state.tribes[&unit_owner], target)
         {
-            if let Ok(undo) = upgrade_unit_paying(state, to_tile_idx, target, 0) {
-                undos.push(undo);
-            }
+            // mlhcorapi fork (Polytopia-Bot plan 24, section 18.9): taken back before the step is, below. The other way round
+            // it put the land unit's type back over the boat's.
+            undo_growth = upgrade_unit_paying(state, to_tile_idx, target, 0).ok();
         }
     }
 
@@ -896,6 +904,14 @@ pub fn step_unit_as(
         }
     }
 
+    // mlhcorapi fork (Polytopia-Bot plan 24, section 18.7): a unit without Dash that has only moved is marked as having
+    // attacked, but the game doesn't count that as an attack: see `UnitState::stepped` and `upgrade_unit_paying`.
+    if !involuntary && disembark.is_none() && !embarked && !should_remove_invis && !old_moved && !old_attacked {
+        if let Some(unit) = state.tribes.get_mut(&unit_owner).and_then(|t| t.units.get_mut(unit_idx)) {
+            unit.stepped = unit.attacked;
+        }
+    }
+
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, row K3; the owner, 2026-12-21): the move that hides a Hide unit
     // spends its attack, so a Cloak cannot infiltrate on the turn it hides (polytopia-sim's hide action; T3 sets the
     // same flag). The undo below restores the flag.
@@ -930,6 +946,7 @@ pub fn step_unit_as(
                 unit.passenger_type = old_passenger;
                 unit.moved = old_moved;
                 unit.attacked = old_attacked;
+                unit.stepped = old_stepped;
             }
         }
 
@@ -938,6 +955,7 @@ pub fn step_unit_as(
             tile._unit_owner_id = Some(unit_owner);
         }
     }));
+    undos.extend(undo_growth);
 
     // Rules v123 (Polytopia-Bot plan 11 amendment 3, Aquarion): the rest of the move action, in polytopia-sim's order
     // (`tentacle_hit_then_bubble_step`, `drop_bubble_on_dry_land`, `update_tentacles`): the bubble step is judged before
@@ -982,9 +1000,9 @@ pub fn step_unit_as(
             let child_attacked = state.tribes[&unit_owner]
                 .units
                 .get(child_idx)
-                .map(|u| u.attacked);
+                .map(|u| (u.attacked, u.stepped));
             undos.push(step_unit(state, unit_owner, child_idx, old_tile_idx, true));
-            if let (Some(attacked), Some(child)) = (
+            if let (Some((attacked, stepped)), Some(child)) = (
                 child_attacked,
                 state
                     .tribes
@@ -993,6 +1011,7 @@ pub fn step_unit_as(
             ) {
                 child.moved = true;
                 child.attacked = attacked;
+                child.stepped = stepped;
             }
         }
     }
@@ -2096,6 +2115,7 @@ pub fn spawn_unit(
         coords: Coords::from_index(tile_idx, map_size),
         moved: true,
         attacked: true,
+        stepped: false,
         effects: Default::default(),
         passenger_type: None,
         converted: false,
@@ -2213,33 +2233,7 @@ pub fn summon_unit(
 
 /// End a unit's turn (mark as moved/attacked)
 pub fn end_unit_turn(state: &mut GameState, unit_owner: PlayerId, unit_idx: usize) -> UndoCallback {
-    let (old_moved, old_attacked) = {
-        let tribe = match state.tribes.get(&unit_owner) {
-            Some(t) => t,
-            None => return Box::new(|_| {}),
-        };
-        let unit = match tribe.units.get(unit_idx) {
-            Some(u) => u,
-            None => return Box::new(|_| {}),
-        };
-        (unit.moved, unit.attacked)
-    };
-
-    if let Some(tribe) = state.tribes.get_mut(&unit_owner) {
-        if let Some(unit) = tribe.units.get_mut(unit_idx) {
-            unit.moved = true;
-            unit.attacked = true;
-        }
-    }
-
-    Box::new(move |s| {
-        if let Some(tribe) = s.tribes.get_mut(&unit_owner) {
-            if let Some(unit) = tribe.units.get_mut(unit_idx) {
-                unit.moved = old_moved;
-                unit.attacked = old_attacked;
-            }
-        }
-    })
+    crate::actions::end_unit_turn(state, unit_owner, unit_idx)
 }
 
 /// Spawn a unit at a city (e.g. for rewards)
@@ -2739,6 +2733,7 @@ pub fn convert_unit(
         unit.owner = converter_owner;
         unit.converted = true; // Mark as converted
         unit.attacked = true;
+        unit.stepped = false;
         unit.moved = true;
         unit.home_coords = new_home;
         // Rules v123 (row U8): the unit keeps its health, veteran status and effects, except Bubble and Swift.
@@ -3015,6 +3010,15 @@ pub fn upgrade_unit_paying(
             let new_max_hp = crate::functions::get_unit_max_health(unit);
             unit.health = (new_max_hp - damage).max(1.0);
 
+            // mlhcorapi fork (Polytopia-Bot plan 24, section 18.7): a ship that has only moved this turn keeps its attack for
+            // what it becomes, if that has Dash (polytopia-sim's `upgrade_unit` copies both flags, and people's games show
+            // it). One that carried a unit aboard this turn has none: `stepped` is not set by boarding.
+            let (old_attacked, old_stepped) = (unit.attacked, unit.stepped);
+            if old_stepped && has_skill(target_type, SkillType::Dash) {
+                unit.attacked = false;
+                unit.stepped = false;
+            }
+
             let (old_created, old_kills, old_veteran) = (unit.created_turn, unit.kills, unit.veteran);
             if unit.passenger_type.is_none() {
                 unit.created_turn = now;
@@ -3033,6 +3037,8 @@ pub fn upgrade_unit_paying(
                         u.created_turn = old_created;
                         u.kills = old_kills;
                         u.veteran = old_veteran;
+                        u.attacked = old_attacked;
+                        u.stepped = old_stepped;
                         t.score -= score_to_restore;
                     }
                 }

@@ -271,6 +271,11 @@ pub struct UnitState {
     pub moved: bool,
     #[serde(default, deserialize_with = "flex_bool::deserialize")]
     pub attacked: bool,
+    /// mlhcorapi fork (Polytopia-Bot plan 24, section 18.7): `attacked` is set only because the unit moved and has no
+    /// Dash. The game keeps the two apart: a ship that moves and is then upgraded to one with Dash may still attack.
+    /// Not written while false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stepped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub passenger_type: Option<UnitType>,
     #[serde(default)]
@@ -306,6 +311,7 @@ impl Default for UnitState {
             created_turn: 0,
             moved: false,
             attacked: false,
+            stepped: false,
             passenger_type: None,
             effects: UnitEffects::default(),
             converted: false,
