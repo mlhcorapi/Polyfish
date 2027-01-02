@@ -106,6 +106,8 @@ fn a_ship_that_moved_may_attack_as_what_it_is_upgraded_to() {
         });
         played(&mut game, &[step(at(4, 5), at(5, 5)), upgrade(at(5, 5), kind)], &|g| {
             assert_eq!(attacks(g, at(5, 5)), can, "{kind:?}");
+            let u = on(&g.state, at(5, 5));
+            assert_eq!((u.attacked, u.stepped), (!can, !can), "a ship that can't attack any more is marked so");
             assert!(!g.legal_actions().iter().any(|a| matches!(a, Action::Step { source, .. } if *source == at(5, 5))), "it has moved");
         });
         // Once, and without a move before it as ever (a Bomber may attack then).
