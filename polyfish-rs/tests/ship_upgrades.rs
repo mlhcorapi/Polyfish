@@ -156,6 +156,22 @@ fn other_marks_stay_through_an_upgrade() {
     assert!(on(&game.state, at(5, 5)).stepped);
 }
 
+/// A Skate unit without Dash has only moved while it stays on ice. A step that ends off the ice spends its attack.
+#[test]
+fn a_skater_that_leaves_the_ice_has_no_attack_left() {
+    for (target, only_moved) in [(at(6, 5), true), (at(5, 6), false)] {
+        let mut game = board();
+        for (idx, terrain) in [(at(5, 5), TerrainType::Ice), (at(6, 5), TerrainType::Ice), (at(5, 6), TerrainType::Field)] {
+            game.state.tiles.get_mut(&idx).unwrap().terrain_type = terrain;
+        }
+        put(&mut game, 1, UnitType::IceFortress, at(5, 5));
+        played(&mut game, &[step(at(5, 5), target)], &|g| {
+            let u = on(&g.state, target);
+            assert_eq!((u.moved, u.attacked, u.stepped), (true, true, only_moved));
+        });
+    }
+}
+
 /// The mark is gone when its owner's next turn begins, and a saved game keeps it in between.
 #[test]
 fn the_mark_lasts_one_turn_and_is_saved() {

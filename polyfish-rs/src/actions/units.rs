@@ -905,10 +905,12 @@ pub fn step_unit_as(
     }
 
     // mlhcorapi fork (Polytopia-Bot plan 24, section 18.7): a unit without Dash that has only moved is marked as having
-    // attacked, but the game doesn't count that as an attack: see `UnitState::stepped` and `upgrade_unit_paying`.
+    // attacked, but the game doesn't count that as an attack: see `UnitState::stepped` and `upgrade_unit_paying`. A step of a
+    // Skate unit that ends off the ice does spend its attack (polytopia-sim's move action), as the move that hides a unit does.
     if !involuntary && disembark.is_none() && !embarked && !should_remove_invis && !old_moved && !old_attacked {
+        let on_ice = state.tiles.get(&to_tile_idx).is_some_and(|t| t.is_frozen());
         if let Some(unit) = state.tribes.get_mut(&unit_owner).and_then(|t| t.units.get_mut(unit_idx)) {
-            unit.stepped = unit.attacked;
+            unit.stepped = unit.attacked && (on_ice || !has_skill(unit.unit_type, SkillType::Skate));
         }
     }
 
