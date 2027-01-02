@@ -8,7 +8,7 @@ use crate::functions::{get_resource_at, get_structure_at};
 use crate::moves::{Move, MoveResult};
 use crate::settings::get_resource_setting;
 use crate::states::GameState;
-use crate::types::{MoveType, StructureType, TerrainType};
+use crate::types::{MoveType, ShoreMark, StructureType, TerrainType};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -468,6 +468,11 @@ pub fn generate_canal_moves(state: &GameState, moves: &mut Vec<Box<dyn Move>>) {
 /// Rules v123 (Polytopia-Bot plan 11, row B3): the direction a bridge on `idx` would span, read from the true terrain
 /// (T3's `structures::bridge_span`): 1 north-south (land above and below), 2 east-west (land left and right), 0 none;
 /// north-south wins when both hold. Land is anything but Water and Ocean.
+///
+/// On a player's observation an unexplored side is `Fog`, and it is land only if the shore lines show it (`ShoreMark`,
+/// Polytopia-Bot plan 24, section 3.4). Before, every unexplored side counted as land there, and the list offered bridges
+/// that the game refuses. A bridge tile is explored shallow water, so all of its sides are marked, but for (0, 0) seen
+/// from (0, 1), where the game draws no edge: no bridge is offered there until (0, 0) is explored.
 pub fn bridge_span(state: &GameState, idx: i32) -> u8 {
     let size = state.settings.size;
     let (x, y) = (idx % size, idx / size);
@@ -475,7 +480,11 @@ pub fn bridge_span(state: &GameState, idx: i32) -> u8 {
         state
             .tiles
             .get(&i)
-            .is_some_and(|t| !matches!(t.terrain_type, TerrainType::Water | TerrainType::Ocean))
+            .is_some_and(|t| match t.terrain_type {
+                TerrainType::Water | TerrainType::Ocean => false,
+                TerrainType::Fog => t.shore == ShoreMark::Land,
+                _ => true,
+            })
     };
     if y > 0 && y < size - 1 && land(idx - size) && land(idx + size) {
         1

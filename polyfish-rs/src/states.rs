@@ -171,6 +171,9 @@ pub struct TileState {
     pub effects: TileEffects,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub _unit_owner_id: Option<PlayerId>,
+    /// Unexplored tiles of an observation only: land or water, where explored shallow water beside it shows it.
+    #[serde(default, skip_serializing_if = "ShoreMark::is_none")]
+    pub shore: ShoreMark,
 }
 
 impl Default for TileState {
@@ -190,6 +193,7 @@ impl Default for TileState {
             owner: 0,
             effects: TileEffects::default(),
             _unit_owner_id: None,
+            shore: ShoreMark::None,
         }
     }
 }

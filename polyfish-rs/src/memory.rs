@@ -30,6 +30,11 @@ pub fn observe_all(state: &mut GameState) -> UndoCallback {
                 continue;
             }
             for unit in &tribe.units {
+                // A hidden Cloak is not seen: what the observer remembers is where it last saw it (Polytopia-Bot's audit of the
+                // networks, fault 15).
+                if unit.effects.contains(&crate::types::UnitEffect::Invisible) {
+                    continue;
+                }
                 let idx = unit.coords.idx;
                 let explored = state
                     .tiles
