@@ -156,15 +156,17 @@ fn other_marks_stay_through_an_upgrade() {
     assert!(on(&game.state, at(5, 5)).stepped);
 }
 
-/// A Skate unit without Dash has only moved while it stays on ice. A step that ends off the ice spends its attack.
+/// A Skate unit without Dash has only moved while it stays on ice. A step that ends off the ice spends its attack, also if the unit then
+/// freezes the tile under it, as a Mooni does.
 #[test]
 fn a_skater_that_leaves_the_ice_has_no_attack_left() {
-    for (target, only_moved) in [(at(6, 5), true), (at(5, 6), false)] {
+    let ways = [(UnitType::IceFortress, at(6, 5), true), (UnitType::IceFortress, at(5, 6), false), (UnitType::Mooni, at(6, 5), true), (UnitType::Mooni, at(5, 6), false)];
+    for (kind, target, only_moved) in ways {
         let mut game = board();
         for (idx, terrain) in [(at(5, 5), TerrainType::Ice), (at(6, 5), TerrainType::Ice), (at(5, 6), TerrainType::Field)] {
             game.state.tiles.get_mut(&idx).unwrap().terrain_type = terrain;
         }
-        put(&mut game, 1, UnitType::IceFortress, at(5, 5));
+        put(&mut game, 1, kind, at(5, 5));
         played(&mut game, &[step(at(5, 5), target)], &|g| {
             let u = on(&g.state, target);
             assert_eq!((u.moved, u.attacked, u.stepped), (true, true, only_moved));
